@@ -103,7 +103,7 @@ export function authorizationServerMetadata(site: string): Record<string, unknow
     token_endpoint_auth_methods_supported: ['none', 'client_secret_post', 'client_secret_basic'],
     code_challenge_methods_supported: ['S256'],
     authorization_response_iss_parameter_supported: true,
-    service_documentation: `${site}/docs/claude-mobile-connect`,
+    service_documentation: `${site}/claude`,
   };
 }
 
