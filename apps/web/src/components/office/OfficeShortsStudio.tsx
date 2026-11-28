@@ -574,11 +574,13 @@ function JobCard({
         </div>
       </div>
 
-      {!workerConfigured ? (
-        <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] leading-relaxed text-amber-900">
+      {ACTIVE.includes(job.status) ? (
+        // The job is waiting on a PC, not on the server: say which command, on
+        // every waiting card, whether or not the token is configured.
+        <div className={`mt-4 rounded-xl border px-3 py-2 text-[11px] leading-relaxed ${workerConfigured ? 'border-border-faint bg-surface-soft text-ink-muted' : 'border-amber-200 bg-amber-50 text-amber-900'}`}>
           <p className="font-semibold">{t('shorts.worker.title')}</p>
           <p className="mt-1">{t('shorts.worker.body')}</p>
-          <code className="mt-1 block rounded bg-white/70 px-2 py-1 font-mono text-[10px] text-amber-900">SHORTS_WORKER_TOKEN=… npm run shorts:worker</code>
+          <code className="mt-1 block rounded bg-white/70 px-2 py-1 font-mono text-[10px]">SHORTS_API_URL=… npm run shorts:worker -- --once</code>
         </div>
       ) : null}
     </Card>

@@ -456,10 +456,12 @@ export function runShortsQa(job: Pick<ShortsJob, 'product' | 'script' | 'video' 
     ? { id: 'claims', label: '과대 광고 표현', status: 'pass', detail: '최상급·보장 표현이 없습니다.' }
     : { id: 'claims', label: '과대 광고 표현', status: 'warn', detail: `근거가 필요한 표현: ${risk.join(', ')} — 상세페이지 근거를 확인하세요.` });
 
-  const longLines = script.lines.filter(line => splitCaption(line.text).some(chunk => chunk.length > 16));
+  // A caption chunk is drawn as up to two rows of ~13 characters; three rows
+  // would cover the product. Warn at that point, not at the first wrap.
+  const longLines = script.lines.filter(line => splitCaption(line.text).some(chunk => chunk.length > 26));
   checks.push(longLines.length === 0
-    ? { id: 'captions', label: '자막 길이', status: 'pass', detail: '모든 자막이 한 화면에 들어갑니다.' }
-    : { id: 'captions', label: '자막 길이', status: 'warn', detail: `긴 문장 ${longLines.length}개 — 두 줄로 나뉘어 표시됩니다.` });
+    ? { id: 'captions', label: '자막 길이', status: 'pass', detail: '모든 자막이 두 줄 안에 들어갑니다.' }
+    : { id: 'captions', label: '자막 길이', status: 'warn', detail: `너무 긴 문장 ${longLines.length}개 — 세 줄 이상으로 나뉩니다.` });
 
   const seconds = job.video?.durationSec ?? script.totalSeconds;
   checks.push(seconds >= SHORTS_SPEC.minSeconds && seconds <= SHORTS_SPEC.maxSeconds
