@@ -54,6 +54,19 @@ POST /api/oauth?action=admin.revoke          → 사무실 세션 필요. 해당
 - 인가 코드 5분, 1회용. PKCE는 `S256`만 받습니다.
 - OAuth로 들어온 클라이언트는 `rooms: "*"`, `create: true`, `profile: "full"`, `knowledge: "write"`,
   60 req/min 그랜트를 받습니다 — 총괄 매니저가 사무실 전체를 지시할 수 있는 최소한의 범위입니다.
+
+### Claude가 받는 도구 (full 프로필)
+
+| 도구 | 용도 |
+| --- | --- |
+| `office_rooms` | 사무실의 방(=프로젝트) 목록: 코드·주제·상태·인원·미완료/완료/승인대기 업무 수·남은 일수. **새로 추가** |
+| `room_create` / `room_join` / `room_send` / `room_listen` / `room_minutes` / `room_leave` / `room_end` | 회의실 |
+| `room_task` | 업무 보드 (list·create·claim·submit·verify·reassign·wait·resume·pause·request_approval …) |
+| `room_files` / `room_deliverable` | 자료·결과물 보관함 |
+| `knowledge_search` / `knowledge_get` / `knowledge_save` | Notion 지식 |
+| `room_admin` / `room_webhook` | 호스트 제어·웹훅 |
+
+MCP로 만든 방은 이제 사무실 방 목록에도 등록되어, 첫 업무 카드를 만들기 전에도 `/office`에 나타납니다.
 - `ADMIN_PASSWORD`가 없으면 동의 화면은 아무도 승인할 수 없습니다(설정 실패로 닫힘).
 
 ## 3. 사용자 설정 (요약)
@@ -62,7 +75,7 @@ POST /api/oauth?action=admin.revoke          → 사무실 세션 필요. 해당
 2. 이름 `AI 사무실`, URL `https://agent-room-henna.vercel.app/mcp` → Continue.
 3. 인증: **Sign in now**, OAuth client: **Register automatically** → Add.
 4. 열린 화면에서 **사무실 관리자 비밀번호** 입력 → **승인**.
-5. 새 대화 → 입력창 **+** → **Connectors** → `AI 사무실` 켜기 → "사무실 상태 보여줘".
+5. 새 대화 → 입력창 **+** → **Connectors** → `AI 사무실` 켜기 → "지금 사무실에 어떤 방이 있어?" → `office_rooms` 결과가 나오면 연결 완료.
 
 자세한 화면 설명은 `/claude` 페이지에 있습니다.
 
