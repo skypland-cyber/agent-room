@@ -193,8 +193,8 @@ describe('roles and progress', () => {
   it('counts completed roles towards the progress bar', () => {
     const job = createShortsJob({ id: 'j5', product: product() });
     const start = shortsProgress(job);
-    expect(start).toBeGreaterThan(0);
-    expect(start).toBeLessThan(50);
+    // Analysis, script and SNS copy are done; the video is not.
+    expect(start).toBe(50);
     expect(shortsProgress({ ...job, status: 'ready' })).toBe(100);
   });
 

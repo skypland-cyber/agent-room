@@ -632,13 +632,21 @@ export function createShortsJob(input: {
   const analysis = analyzeProduct(input.product);
   const script = planScript(input.product, analysis);
   const roles = {} as Record<ShortsRoleId, ShortsRoleTask>;
+  // Three of the six roles are finished the moment the job exists: the analysis,
+  // the script and the SNS copy are all produced by the same pass. The video,
+  // the QA of the rendered file and the performance numbers still wait.
+  const notes: Partial<Record<ShortsRoleId, string>> = {
+    analysis: `${analysis.benefits.length}개 판매 포인트 정리`,
+    planning: `${script.lines.length}줄 대본 · ${script.totalSeconds}초`,
+    sns: '제목·설명·해시태그 준비',
+  };
   for (const role of SHORTS_ROLES) {
     const agentId = input.roles?.[role.id];
-    const done = role.id === 'analysis' || role.id === 'planning';
+    const note = notes[role.id];
     roles[role.id] = {
-      state: done ? 'done' : 'waiting',
+      state: note ? 'done' : 'waiting',
       ...(agentId ? { agentId } : {}),
-      ...(done ? { at: now, note: role.id === 'analysis' ? `${analysis.benefits.length}개 판매 포인트 정리` : `${script.lines.length}줄 대본 · ${script.totalSeconds}초` } : {}),
+      ...(note ? { at: now, note } : {}),
     };
   }
   const job: ShortsJob = {
