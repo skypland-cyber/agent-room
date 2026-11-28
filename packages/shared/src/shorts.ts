@@ -365,6 +365,17 @@ export function splitCaption(text: string, maxChars = 22): string[] {
     else { chunks.push(current); current = word; }
   }
   if (current) chunks.push(current);
+  // A chunk that ends on a connective ("…찾고", "…있는데") reads as a cut
+  // sentence when it fades out: hand that word to the next chunk instead.
+  for (let index = 0; index < chunks.length - 1; index += 1) {
+    const words = chunks[index]!.split(' ');
+    if (words.length < 2) continue;
+    const tail = words[words.length - 1]!;
+    if (!/(고|서|며|면|나|지만|는데)$/.test(tail)) continue;
+    words.pop();
+    chunks[index] = words.join(' ');
+    chunks[index + 1] = `${tail} ${chunks[index + 1]!}`;
+  }
   // A single very long word still has to fit on the frame.
   return chunks.flatMap(chunk => chunk.length <= maxChars * 2
     ? [chunk]
