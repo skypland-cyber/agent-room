@@ -40,6 +40,7 @@ import { digest, withinRateLimit } from './_roomAccess.js';
 import { siteUrl } from './_siteUrl.js';
 import { signVaultToken } from './_fileAccess.js';
 import { handoffRoom } from './_officeHandoff.js';
+import { handleShorts, handleShortsWorker, ShortsApiError } from './_shorts.js';
 import { clearLoginFailures, loginGuardState, recordLoginFailure } from './_loginGuard.js';
 import { syncEvent } from './_notion/sync.js';
 import {
@@ -84,6 +85,9 @@ const WRITE_ACTIONS = new Set([
   'templates.save', 'templates.delete', 'templates.apply',
   'settings.save',
   'backup.restore',
+  // 쇼핑 콘텐츠 제작팀: starting, editing and approving a short changes the queue.
+  'shorts.create', 'shorts.update', 'shorts.approve', 'shorts.publish', 'shorts.stats', 'shorts.delete',
+  'shorts.team.save',
 ]);
 
 function str(value: unknown, max = 500): string {
@@ -1012,6 +1016,23 @@ async function routeOffice(
   action: string,
   body: Record<string, unknown>,
 ): Promise<void> {
+  // The local render worker is not a browser: it proves itself with
+  // SHORTS_WORKER_TOKEN instead of the office session cookie, and the two
+  // surfaces never overlap (a session cannot call shorts.worker.*, and the
+  // worker token cannot call anything else).
+  if (action.startsWith('shorts.worker.')) {
+    try {
+      await handleShortsWorker(store, action, body, req, res);
+    } catch (error) {
+      if (error instanceof ShortsApiError) {
+        send(res, error.status, { error: error.code, message: error.message });
+        return;
+      }
+      throw error;
+    }
+    return;
+  }
+
   if (action === 'login') { await handleLogin(req, res, store); return; }
   if (action === 'logout') {
     clearSessionCookie(req, res);
@@ -1116,6 +1137,18 @@ async function routeOffice(
   if (action.startsWith('deliverables.')) { await handleDeliverables(store, action, body, res); return; }
   if (action.startsWith('templates.')) { await handleTemplates(store, action, body, res); return; }
   if (action.startsWith('backup.')) { await handleBackup(store, action, body, res); return; }
+  if (action.startsWith('shorts.')) {
+    try {
+      await handleShorts({ store, res, ownerName: 'owner' }, action, body);
+    } catch (error) {
+      if (error instanceof ShortsApiError) {
+        send(res, error.status, { error: error.code, message: error.message });
+        return;
+      }
+      throw error;
+    }
+    return;
+  }
 
   throw new OfficeApiError(`Unknown office action "${action}".`, 400, 'bad_request');
 }
