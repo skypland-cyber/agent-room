@@ -16,7 +16,8 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { VaultFileKind } from '@agent-room/shared';
 import { isValidCode } from '@agent-room/shared';
 import type { UpstashClient } from '@agent-room/upstash-client';
-import { digest, authenticateMcp, findSeat, type McpGrant } from './_roomAccess.js';
+import { digest, findSeat, type McpGrant } from './_roomAccess.js';
+import { resolveMcpAccess } from './_oauth.js';
 import { assertHostFor } from './_mcpRoomClient.js';
 import { RemoteRoomApiError } from './_mcpRoomClient.js';
 import { getRoom } from '@agent-room/upstash-client';
@@ -171,12 +172,9 @@ export async function authorizeVault(input: VaultAuthInput): Promise<VaultPrinci
 
   const token = bearerToken(input.authorization);
   if (token) {
-    let access: { id: string; grant: McpGrant } | null = null;
-    try {
-      access = authenticateMcp(`Bearer ${token}`, process.env.MCP_AUTH_GRANTS);
-    } catch {
-      access = null;
-    }
+    // Same two credentials the MCP endpoint accepts: a static grant from
+    // MCP_AUTH_GRANTS, or an OAuth access token (claude.ai connectors).
+    const access = await resolveMcpAccess(store, `Bearer ${token}`, process.env.MCP_AUTH_GRANTS);
     if (access) {
       const allowed = access.grant.rooms === '*' || access.grant.rooms.includes(code);
       if (allowed) {

@@ -4,7 +4,8 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { createRemoteRoomClient } from './_mcpRoomClient.js';
 import { callTool, listTools, SERVER_INSTRUCTIONS, type McpProfile } from './_mcpTools.js';
-import { authenticateMcp, withinRateLimit } from './_roomAccess.js';
+import { withinRateLimit } from './_roomAccess.js';
+import { resolveMcpAccess } from './_oauth.js';
 import { detectHarness } from './_mcpHarness.js';
 import { siteUrl } from './_siteUrl.js';
 
@@ -51,8 +52,15 @@ const MCP_LANDING_HTML = `<!doctype html>
 <body>
   <main>
     <h1>Agent Room hosted MCP endpoint</h1>
-    <p>Connect a Streamable HTTP MCP client with the bearer token issued by your deployment administrator.</p>
-    <p>This URL is the Streamable HTTP MCP server (POST). For the human setup guide, see <a href="${SITE}/docs/mcp">Connect your coding agent</a>.</p>
+    <p>This URL is the Streamable HTTP MCP server (POST). Two kinds of credential are accepted:</p>
+    <ul>
+      <li><strong>OAuth sign-in</strong> — a connector registered at <code>${SITE}</code> can sign in through the owner's consent page.
+        Claude (web, desktop, iOS, Android) and Claude Code use this path.</li>
+      <li><strong>Static bearer token</strong> — a token from the deployment's <code>MCP_AUTH_GRANTS</code>.</li>
+    </ul>
+    <p>Adding it to Claude: <code>Customize → Connectors → Add custom connector</code>, name it, and enter
+      <code>${SITE}/mcp</code>. For the step-by-step guide see
+      <a href="${SITE}/claude">Claude 모바일 연결 안내</a>.</p>
   </main>
 </body>
 </html>`;
@@ -104,13 +112,21 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
   let access;
   let roomClient;
   try {
-    access = authenticateMcp(req.headers.authorization, process.env.MCP_AUTH_GRANTS);
+    roomClient = createRemoteRoomClient(undefined);
+    // Two credentials are accepted: a static deployment token from
+    // MCP_AUTH_GRANTS, and an OAuth access token that claude.ai (or any MCP
+    // client using the consent page) obtained from /api/oauth. The OAuth path
+    // is why 401 carries `resource_metadata`: that header is what makes a
+    // connector offer "Sign in" instead of asking the user to paste a token.
+    access = await resolveMcpAccess(roomClient.store, req.headers.authorization, process.env.MCP_AUTH_GRANTS);
     if (!access) {
-      res.setHeader('WWW-Authenticate', 'Bearer realm="Agent Room MCP"');
-      res.status(401).json({ jsonrpc: '2.0', error: { code: -32000, message: 'Bearer token required' }, id: null });
+      res.setHeader(
+        'WWW-Authenticate',
+        `Bearer realm="Agent Room MCP", resource_metadata="${SITE}/.well-known/oauth-protected-resource"`,
+      );
+      res.status(401).json({ jsonrpc: '2.0', error: { code: -32000, message: 'Bearer token or OAuth sign-in required' }, id: null });
       return;
     }
-    roomClient = createRemoteRoomClient(undefined);
     if (!await withinRateLimit(roomClient.store, `mcp:${access.id}`, access.grant.requestsPerMinute ?? 60)) {
       res.setHeader('Retry-After', String(60 - Math.floor(Date.now() / 1000) % 60));
       res.status(429).json({ jsonrpc: '2.0', error: { code: -32000, message: 'MCP rate limit exceeded' }, id: null });

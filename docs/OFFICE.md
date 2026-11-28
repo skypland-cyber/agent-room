@@ -342,3 +342,15 @@ npx tsc -p api/tsconfig.json   # the serverless functions on their own
 `packages/upstash-client/test/fakeRedis.ts` models the two Lua scripts
 (board CAS and office CAS) and the login rate limiter in JavaScript, so the
 whole feature is testable without a Redis.
+
+---
+
+## 8. Claude를 총괄 매니저로
+
+Claude 앱(아이폰·웹·데스크톱)을 사무실의 MCP에 붙이는 방법과, 총괄 매니저 권한을 주고
+망고를 보조·실행 담당으로 두는 절차는 별도 문서에 있습니다.
+
+- [Claude 앱 연결](claude-mobile-connect.md) — OAuth 커넥터(권장)·고정 헤더(대체), 문제 해결
+- [총괄 매니저 전환](claude-orchestrator.md) — 역할표, Claude에 붙여 넣을 지시문, 되돌리기
+- [PC 전원과 무관한 기능](pc-offline-capabilities.md) — PC를 꺼도 되는 일/켜야 하는 일
+- 배포된 안내서: `<site>/claude`
