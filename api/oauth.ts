@@ -152,7 +152,7 @@ function authorizeForm(
 <p><span class="who">${name}</span>이(가) Agent Room MCP에 접속하려고 합니다.</p>
 <p>승인하면 이 앱은 사무실의 직원·업무·회의실 도구를 모두 쓸 수 있습니다. 모르는 앱이면 거부하세요.</p>
 <p class="fine">돌아갈 주소: <code>${esc(host)}</code></p>
-<form method="POST" action="/api/oauth?action=authorize">
+<form method="POST" action="/oauth/authorize">
   ${hidden}
   <label for="password">사무실 관리자 비밀번호</label>
   <input id="password" name="password" type="password" autocomplete="current-password" required autofocus />

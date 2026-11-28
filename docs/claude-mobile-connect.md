@@ -38,14 +38,17 @@
 ```
 GET  /.well-known/oauth-protected-resource   → { resource: "<site>/mcp", authorization_servers: ["<site>"] }
 GET  /.well-known/oauth-authorization-server → issuer, authorize/token/register/revocation endpoints, S256
-POST /api/oauth?action=register              → Dynamic Client Registration (RFC 7591)
-GET  /api/oauth?action=authorize             → 동의 화면 (ADMIN_PASSWORD)
-POST /api/oauth?action=authorize             → 승인/거부
-POST /api/oauth?action=token                 → authorization_code + PKCE, refresh_token
-POST /api/oauth?action=revoke                → RFC 7009
-GET  /api/oauth?action=admin.list            → 사무실 세션 필요. 클라이언트 목록(비밀 없음)
+POST /oauth/register                         → Dynamic Client Registration (RFC 7591)
+GET  /oauth/authorize                        → 동의 화면 (ADMIN_PASSWORD)
+POST /oauth/authorize                        → 승인/거부
+POST /oauth/token                            → authorization_code + PKCE, refresh_token
+POST /oauth/revoke                           → RFC 7009
+GET  /oauth/clients                          → 사무실 세션 필요. 클라이언트 목록(비밀 없음)
 POST /api/oauth?action=admin.revoke          → 사무실 세션 필요. 해당 클라이언트의 모든 자격증명 삭제
 ```
+
+경로형(`/oauth/...`)이 정식 주소이고, 같은 기능을 `/api/oauth?action=...`으로도 부를 수 있습니다.
+메타데이터에는 경로형만 실립니다 — 일부 클라이언트가 쿼리 뒤에 `?`를 또 붙이는 사고를 피하려는 것입니다.
 
 - 액세스 토큰 24시간, 리프레시 토큰 90일. 리프레시는 사용할 때마다 교체(회전)됩니다.
 - 인가 코드 5분, 1회용. PKCE는 `S256`만 받습니다.

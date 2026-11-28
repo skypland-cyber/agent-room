@@ -127,9 +127,9 @@ describe('discovery documents', () => {
   it('advertises the endpoints Claude needs, including S256 PKCE', async () => {
     const doc = authorizationServerMetadata(SITE) as Record<string, any>;
     expect(doc.issuer).toBe(SITE);
-    expect(doc.authorization_endpoint).toBe(`${SITE}/api/oauth?action=authorize`);
-    expect(doc.token_endpoint).toBe(`${SITE}/api/oauth?action=token`);
-    expect(doc.registration_endpoint).toBe(`${SITE}/api/oauth?action=register`);
+    expect(doc.authorization_endpoint).toBe(`${SITE}/oauth/authorize`);
+    expect(doc.token_endpoint).toBe(`${SITE}/oauth/token`);
+    expect(doc.registration_endpoint).toBe(`${SITE}/oauth/register`);
     expect(doc.code_challenge_methods_supported).toEqual(['S256']);
     expect(doc.grant_types_supported).toContain('refresh_token');
 

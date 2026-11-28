@@ -42,6 +42,7 @@ const KEY = {
   code: (hash: string) => `agent-room:oauth:code:${hash}`,
   access: (hash: string) => `agent-room:oauth:access:${hash}`,
   refresh: (hash: string) => `agent-room:oauth:refresh:${hash}`,
+  owner: (hash: string) => `agent-room:oauth:token_owner:${hash}`,
 };
 
 /** The grant an OAuth-signed-in MCP client receives: the orchestrator seat. */
@@ -92,10 +93,10 @@ export function protectedResourceMetadata(site: string): Record<string, unknown>
 export function authorizationServerMetadata(site: string): Record<string, unknown> {
   return {
     issuer: site,
-    authorization_endpoint: `${site}/api/oauth?action=authorize`,
-    token_endpoint: `${site}/api/oauth?action=token`,
-    registration_endpoint: `${site}/api/oauth?action=register`,
-    revocation_endpoint: `${site}/api/oauth?action=revoke`,
+    authorization_endpoint: `${site}/oauth/authorize`,
+    token_endpoint: `${site}/oauth/token`,
+    registration_endpoint: `${site}/oauth/register`,
+    revocation_endpoint: `${site}/oauth/revoke`,
     scopes_supported: [OAUTH_SCOPE],
     response_types_supported: ['code'],
     response_modes_supported: ['query'],
@@ -390,9 +391,14 @@ async function issueTokens(
     expires_at: now + ACCESS_TOKEN_TTL_SECONDS * 1000,
   };
   const refreshRecord: TokenRecord = { ...accessRecord, expires_at: now + REFRESH_TOKEN_TTL_SECONDS * 1000 };
-  await putJson(store, KEY.access(sha256(access)), accessRecord, ACCESS_TOKEN_TTL_SECONDS);
-  await putJson(store, KEY.refresh(sha256(refresh)), refreshRecord, REFRESH_TOKEN_TTL_SECONDS);
-  await store.command(['SADD', KEY.clientTokens(clientId), sha256(access), sha256(refresh)]).catch(() => 0);
+  const accessHash = sha256(access);
+  const refreshHash = sha256(refresh);
+  await putJson(store, KEY.access(accessHash), accessRecord, ACCESS_TOKEN_TTL_SECONDS);
+  await putJson(store, KEY.refresh(refreshHash), refreshRecord, REFRESH_TOKEN_TTL_SECONDS);
+  await store.command(['SADD', KEY.clientTokens(clientId), accessHash, refreshHash]).catch(() => 0);
+  // Reverse index so a revocation (RFC 7009) touches one client, not all.
+  await store.command(['SET', KEY.owner(accessHash), clientId, 'PX', REFRESH_TOKEN_TTL_SECONDS * 1000]).catch(() => 0);
+  await store.command(['SET', KEY.owner(refreshHash), clientId, 'PX', REFRESH_TOKEN_TTL_SECONDS * 1000]).catch(() => 0);
   return {
     access_token: access,
     token_type: 'Bearer',
@@ -448,19 +454,21 @@ export async function exchangeRefreshToken(
   if (!client) throw new OAuthError('invalid_client', 'Unknown client.', 401);
   await assertClientSecret(client, auth);
   const issued = await issueTokens(store, record.client_id, record.scope, record.resource, now);
-  await store.command(['SREM', KEY.clientTokens(record.client_id), sha256(raw)]).catch(() => 0);
+  const oldHash = sha256(raw);
+  await store.command(['SREM', KEY.clientTokens(record.client_id), oldHash]).catch(() => 0);
+  await store.command(['DEL', KEY.owner(oldHash)]).catch(() => 0);
   return issued;
 }
 
 export async function revokeToken(store: UpstashClient, token: unknown): Promise<void> {
   if (typeof token !== 'string' || token.length < 16 || token.length > 512) return;
   const hash = sha256(token);
-  await store.command(['DEL', KEY.access(hash), KEY.refresh(hash)]).catch(() => 0);
+  const owner = await store.command<string | null>(['GET', KEY.owner(hash)]).catch(() => null);
+  await store.command(['DEL', KEY.access(hash), KEY.refresh(hash), KEY.owner(hash)]).catch(() => 0);
   // The client index is best-effort: a stale hash is harmless because the
   // record it pointed at is gone.
-  const clients = await store.command<string[]>(['SMEMBERS', KEY.clients]).catch(() => []);
-  for (const clientId of Array.isArray(clients) ? clients : []) {
-    await store.command(['SREM', KEY.clientTokens(clientId), hash]).catch(() => 0);
+  if (typeof owner === 'string' && owner) {
+    await store.command(['SREM', KEY.clientTokens(owner), hash]).catch(() => 0);
   }
 }
 
