@@ -116,7 +116,7 @@ function page(): string {
     <li>새 대화를 열고 입력창 왼쪽 <strong>+</strong> → <strong>Connectors</strong> → <strong>AI 사무실</strong>을 켭니다.</li>
     <li>“지금 사무실에 어떤 방이 있어?”라고 보내 <code>office_rooms</code> 결과(방 코드·주제·업무 수)가 나오면 연결 완료입니다.</li>
   </ol>
-  <div class="note ok">연결되면 Claude가 총괄 매니저로, 망고(피클)가 보조 매니저·실행 담당으로 일합니다. 대화마다 커넥터를 다시 켜야 하는 점만 기억하세요.</div>
+  <div class="note ok">연결되면 Claude는 사무실에서 <strong>총괄 매니저</strong>(좌석 이름 <code>Claude 총괄</code>)로, 망고(피클)는 보조 매니저·실행 담당으로 일합니다. PC Claude는 별도 좌석(<code>Claude</code>)으로 들어옵니다. 대화마다 커넥터를 다시 켜야 하는 점만 기억하세요.</div>
 </section>
 
 <section>

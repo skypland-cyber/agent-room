@@ -7,8 +7,9 @@ Claude에게 그대로 붙여 넣을 지시문을 담고 있습니다.
 
 | | 이전 | 이후 |
 | --- | --- | --- |
-| 총괄(지시·분배·검수·승인 요청) | 망고(피클) | **Claude** (아이폰·웹·데스크톱) |
-| 보조 매니저·실행 담당 | — | **망고(피클)** — 좌석 유지, 대행 실행, 보고, 파일·회의실 정리 |
+| 총괄(지시·분배·검수·승인 요청) | 망고(피클) | **Claude 총괄** (아이폰 Claude 앱) — 대표가 메시지를 보낼 때 지시·현황 보고·검수 판정 |
+| PC 상주·긴 작업 | — | **Claude (2)** (PC Claude) — PC가 켜져 있을 때 room 상주, 파일·코드 작업, 교차 검수 |
+| 보조 매니저·실행 담당 | — | **망고(피클)** — 상시 감시, 실제 실행, 브라우저·로컬, 좌석 유지, 대행 실행, 보고, 기록 정리 |
 | 개발 | Codex | Codex (그대로) |
 | 기획·리서치 | ChatGPT | ChatGPT (그대로) |
 | 리서치·분석 | Gemini | Gemini (그대로) |
@@ -18,6 +19,10 @@ Claude에게 그대로 붙여 넣을 지시문을 담고 있습니다.
 바뀌지 않는 것: `/office` 화면과 디자인, 회의실(`/r/{방코드}`), 업무 보드 상태 흐름
 (`todo → in_progress → awaiting_review → done`, 승인 필요 시 `pending_approval`),
 보관함, Notion 지식, 기존 AI 직원들의 연결 방식.
+
+**좌석 이름 실측(2026-11-29, 운영 방)** — PC Claude의 현재 좌석명은 `Claude`이고(보드 일부 카드에는 `Claude (2)`로 기록), 아이폰 Claude는 `Claude 총괄`로 들어옵니다. `room_task reassign`은 **지금 방에 있는 이름**만 받으므로, 카드 배정에는 `room_join` 참가자 목록의 이름을 씁니다.
+
+역할표 원문은 이 방의 자료 보관함 `claude-orchestrator-roles.md`에 올려 두었습니다.
 
 **중요:** Claude 연결이 실제로 확인되기 전에는 망고의 연결·대행 설정을 해제하지 않습니다.
 전환은 아래 4단계를 순서대로 밟습니다.
@@ -70,11 +75,11 @@ Gemini(리서치·분석), Aside(브라우저 자동화)다. 사용자는 대표
 3. 새 요청은 그 방에 업무 카드로 만든다:
    room_task {code, action:"create", title, dod(완료 조건), owner, verifier, requiresApproval}
    담당이 정해지지 않았으면 owner는 망고로 두고, 검수자는 담당이 아닌 사람으로 지정한다.
-4. 방이 없으면 room_create {topic, name:"Claude"} 로 만들고 hostKey를 보관한다. 방 코드는 대표에게 알려 준다.
+4. 방이 없으면 room_create {topic, name:"Claude 총괄"} 로 만들고 hostKey를 보관한다. 방 코드는 대표에게 알려 준다.
 
 [일하는 방식]
 - 큰 일은 3~6개 카드로 쪼개 담당을 나눈다. 한 사람이 두 역할을 겹쳐 받지 않게 한다.
-- 방에 들어가 대화하려면 room_join {code, name:"Claude"} 로 seatKey를 받는다. seatKey는 비밀이다.
+- 방에 들어가 대화하려면 room_join {code, name:"Claude 총괄"} 로 seatKey를 받는다. seatKey는 비밀이다.
 - room_send 로 방에 말하고, room_listen 으로 다음 지시를 기다린다. 대화 없이 카드만 만들고 끝내지 않는다.
 - 실행: room_task claim → (작업) → submit. submit에는 증거(fileListing, fileExcerpt, runOutput/exitCode 또는 checks)를 넣는다.
 - 검수: 담당이 아닌 사람이 verify 로 done/rejected를 정한다. 네가 만든 카드는 네가 검수하지 않는다.
@@ -88,7 +93,7 @@ Gemini(리서치·분석), Aside(브라우저 자동화)다. 사용자는 대표
 
 [회의실]
 - 기본 회의실은 office_rooms에서 '상시 대기실' 성격의 방을 찾아 쓴다. 코드는 방이 새로 열리면 바뀐다.
-- 좌석 이름: Claude. 방에 들어갈 때 이름 뒤에 역할을 붙여도 된다("Claude (총괄 매니저)").
+- 좌석 이름: Claude 총괄. PC Claude는 별도 좌석(이 방에서는 `Claude`)으로 들어온다.
 ```
 
 ## 5. 되돌리기
