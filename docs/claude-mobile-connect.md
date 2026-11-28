@@ -88,7 +88,27 @@ OAuth 칸이 없거나 "No sign-in"만 보이는 빌드라면:
 | 무료 플랜 | 커스텀 커넥터 1개 제한. 다른 커넥터를 지워야 함 |
 | Team/Enterprise | Owner만 조직 커넥터를 추가할 수 있음 |
 
-## 5. 보안
+## 5. Claude 전용 인증키의 보관과 회전
+
+OAuth를 쓰면 **키가 없습니다.** 브라우저 동의 한 번으로 발급되는 액세스 토큰(24시간)·리프레시 토큰(90일)은
+Upstash Redis에 SHA-256 해시로만 저장되고, 원문은 발급 응답 한 번에만 존재합니다.
+
+고정 토큰이 꼭 필요할 때의 규칙:
+
+| 단계 | 어디에 | 무엇이 남나 |
+| --- | --- | --- |
+| 발급 | PC 터미널에서 `node scripts/mcp-grant.mjs claude` | 토큰 원문 1회 출력 (파일 저장 안 함) |
+| 사용 | Claude 커넥터의 Request headers 칸 | Claude 계정에만 저장 |
+| 등록 | Vercel `MCP_AUTH_GRANTS` | **해시만** (원문으로 되돌릴 수 없음) |
+| 회전 | 새로 발급 → Vercel 해시 교체 → Redeploy → Claude 칸에 새 토큰 | 이전 해시 삭제로 즉시 무효 |
+| 해지 | 해시 삭제 + Redeploy | 즉시 401 |
+
+- 토큰 원문은 채팅·이슈·메모·스크린샷에 남기지 않습니다. (Vercel에 넣는 값은 해시라 노출돼도 안전)
+- `ADMIN_PASSWORD`를 바꾸면 동의 화면이 새 비밀번호를 요구하지만, 이미 발급된 OAuth 토큰은 계속 유효합니다.
+  즉시 끊으려면 `/oauth/clients`에서 확인 후 `POST /api/oauth?action=admin.revoke`.
+- 정적 토큰과 OAuth 토큰은 서로 독립입니다. Claude를 OAuth로 붙여도 기존 정적 토큰은 그대로 살아 있습니다.
+
+## 6. 보안
 
 - 비밀번호·토큰·인가 코드는 응답 본문이나 로그에 남기지 않습니다. Redis에는 해시만 저장합니다.
 - 동의 화면은 `CSP: default-src 'none'`, `Referrer-Policy: no-referrer`로 띄웁니다.
@@ -96,7 +116,7 @@ OAuth 칸이 없거나 "No sign-in"만 보이는 빌드라면:
 - 기존 `MCP_AUTH_GRANTS` 토큰과 망고(피클)의 연결은 이번 변경으로 **건드리지 않았습니다.**
   Claude 연결이 실제로 확인되기 전까지는 그대로 두세요.
 
-## 6. 참고 자료
+## 7. 참고 자료
 
 - Anthropic, *Get started with custom connectors using remote MCP* — https://support.claude.com/en/articles/11175166
 - Anthropic, *Add a connector that isn't in the directory* (Request headers / OAuth client 선택) — https://claude.com/docs/connectors/custom/add-unlisted
