@@ -60,3 +60,29 @@ MP4 한 편이 완성되고, 미리보기·다운로드·광고 문구·수익 �
 - **대본 품질**: 유료 LLM 없이 규칙 기반이라, 문장은 상품명·판매 포인트에서 조합됩니다.
   대본 편집기는 제공되며, 나중에 MCP 직원이 대본을 다듬는 구조로 확장할 수 있습니다.
 - `SHORTS_WORKER_TOKEN` 은 선택입니다. 없으면 관리자 세션으로 워커가 붙습니다.
+
+## 로컬 E2E (같은 코드 번들 + 실제 워커)
+
+`api/office.ts` 를 esbuild로 번들해 인메모리 Redis로 띄우고, 빌드된 웹앱을 붙여
+`shorts.create → worker claim → edge-tts+FFmpeg 렌더 → multipart 업로드 → complete` 를
+그대로 돌렸습니다.
+
+```
+created shp_mx0zjjhwbzzyuu queued 29 s
+✓ 음성 6개 합성 (ko-KR-SunHiNeural) · 29.0초
+✓ 영상 완성 — shp_mx0zjjhwbzzyuu.mp4
+✓ MP4 업로드 (1.37MB)
+✓ 검수 결과: pass · ready
+QA: disclosure/experience/claims/captions/length/rights/link/spec = 전부 pass
+Range 요청: 206 Partial Content · bytes 0-1023/1442048
+ffprobe: h264 1080×1920, aac, 29.0s, faststart
+```
+
+## 프리뷰 검수에 필요한 것
+
+프리뷰 배포는 정상이지만 `/api/office?action=status` 가
+`{"configured":false,"needsSetup":true}` 를 돌려줍니다 — **`ADMIN_PASSWORD` 가 Vercel
+프로젝트의 Preview 환경에는 설정돼 있지 않습니다**(운영 환경에만 있음).
+프리뷰에서 화면을 보려면 Vercel → Settings → Environment Variables 에서
+`ADMIN_PASSWORD` 체크박스에 **Preview** 를 추가하고 Redeploy 하면 됩니다.
+(원하면 `SHORTS_WORKER_TOKEN` 도 함께.)

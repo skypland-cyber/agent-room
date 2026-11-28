@@ -398,11 +398,15 @@ function JobCard({
   const [lines, setLines] = useState(job.script.lines.map(line => line.text));
   const [affiliate, setAffiliate] = useState(job.affiliateLink ?? '');
   const [dirty, setDirty] = useState(false);
+  const jobIdRef = useRef(job.id);
   useEffect(() => {
-    setLines(job.script.lines.map(line => line.text));
-    setAffiliate(job.affiliateLink ?? '');
-    setDirty(false);
-  }, [job.id, job.updatedAt]);
+    // A poll must not wipe a half-typed edit: only re-seed the fields when the
+    // job changed underneath an untouched form.
+    setLines(previous => (job.id === jobIdRef.current && dirty ? previous : job.script.lines.map(line => line.text)));
+    setAffiliate(previous => (job.id === jobIdRef.current && dirty ? previous : job.affiliateLink ?? ''));
+    if (job.id !== jobIdRef.current || !dirty) setDirty(false);
+    jobIdRef.current = job.id;
+  }, [job.id, job.updatedAt, dirty]);
 
   const failCount = job.qa.checks.filter(check => check.status === 'fail').length;
   const warnCount = job.qa.checks.filter(check => check.status === 'warn').length;
