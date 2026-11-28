@@ -600,7 +600,9 @@ export async function handleShortsWorker(
           ...job.roles,
           video: { ...job.roles.video, state: 'done', note: `${width}×${height} · ${durationSec}초`, at: Date.now() },
           qa: { ...job.roles.qa, state: 'running', note: '검수 중', at: Date.now() },
-          sns: { ...job.roles.sns, state: 'waiting' },
+          // The SNS copy was made with the script and stays done; only publishing
+          // waits for the approval gate.
+          sns: { ...job.roles.sns, state: 'done', note: job.roles.sns.note ?? '제목·설명·해시태그 준비' },
         },
       };
       const checked = recheckQa(withFile);
