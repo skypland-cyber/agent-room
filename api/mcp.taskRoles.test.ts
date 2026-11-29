@@ -2,7 +2,7 @@
 // reasoning from the caller rather than from the roster: an MCP agent is
 // calling, so whoever it names must be an agent too.
 //
-// ED9-FKF-4SK, 2026-09-08. The room's only agent was told the human host could
+// ABC-DEF-GHK, 2026-09-08. The room's only agent was told the human host could
 // hold the verifier role, did exactly that, and the task was written down as
 // `verifier: "Robin", verifierClient: "cc"`. verifyTask admits a ruling only
 // when `task.verifierClient === undefined || task.verifierClient === verifier.client`,

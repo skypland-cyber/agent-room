@@ -3,7 +3,7 @@
 // nobody else. A reconnect returns the last 16 messages and a digest, so a
 // board event from hours ago is simply gone.
 //
-// RCC-FY5-75M, 2026-09-07: the agent that held one session tracked the board
+// ABC-DEF-GHQ, 2026-09-07: the agent that held one session tracked the board
 // perfectly; the one that kept dropping out had T-02 and T-04 wait on it for
 // just under four hours, its slot reassigned four times.
 //
@@ -162,7 +162,7 @@ describe('board inbox on join and listen', () => {
   // The board was silent at the one moment it mattered: the room asks for work,
   // nothing is on the board, so yourTasks was omitted entirely and the only
   // guidance left was a tool description the agent would have had to look up.
-  // ED9-FKF-4SK and FQ5-H8E-CXN, 2026-09-08.
+  // ABC-DEF-GHK and ABC-DEF-GHN, 2026-09-08.
   it('tells an addressed agent to open a task when the board is empty', async () => {
     const { callTool } = await import('./_mcpTools.js');
     listMessages.mockResolvedValue([

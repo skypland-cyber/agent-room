@@ -10,7 +10,7 @@
 // guard against closing a room that is still being used:
 //
 //   - Only a room with at least one card is a candidate. A room with zero
-//     tasks is a waiting room / free conversation room (PPK-DF8-D5H), and it
+//     tasks is a waiting room / free conversation room (ABC-DEF-GHJ), and it
 //     must never be closed by a timer: "no work" is its normal state, not
 //     "work finished".
 //   - Every card must be `done`. A card that is cancelled, aborted, blocked,

@@ -86,7 +86,7 @@ export function wakesAgent(message: AddressableMessage, selfName: string): boole
  * an `@` makes the room's only agent the one participant who has to be
  * addressed by name to answer a question asked directly to it.
  *
- * Observed 2026-09-08 in ED9-FKF-4SK, one human and one agent, open mode. Three
+ * Observed 2026-09-08 in ABC-DEF-GHJ, one human and one agent, open mode. Three
  * un-@'d messages got answers; "anaylis this project and give me a summary in
  * word" got 2m48s of silence and then a generic status line. The difference is
  * not the wording — it is that all four arrived through the branch that says

@@ -83,7 +83,7 @@ afterEach(() => {
 function meetingArchive(overrides: Partial<OfficeArchive> = {}): OfficeArchive {
   return {
     id: 'arc_phase3_meeting',
-    roomCode: 'AEM-6BT-B3P',
+    roomCode: 'ABC-DEF-GHJ',
     topic: '속초 숙소 확정',
     createdBy: 'owner',
     roomCreatedAt: Date.parse('2026-11-27T07:20:00+09:00'),
@@ -303,12 +303,12 @@ function deliverable(overrides: Partial<VaultFile> = {}): VaultFile {
   return {
     id: 'vf_0123456789abcdef',
     kind: 'deliverable',
-    code: 'AEM-6BT-B3P',
+    code: 'ABC-DEF-GHJ',
     name: '속초 일정표.pdf',
     size: 24_000,
     mime: 'application/pdf',
     category: 'document',
-    storageKey: 'vault/deliverable/AEM-6BT-B3P/vf_0123456789abcdef/1/속초 일정표.pdf',
+    storageKey: 'vault/deliverable/ABC-DEF-GHJ/vf_0123456789abcdef/1/속초 일정표.pdf',
     tags: [],
     createdAt: Date.parse('2026-11-27T11:00:00+09:00'),
     updatedAt: Date.parse('2026-11-27T11:00:00+09:00'),
@@ -499,12 +499,12 @@ describe('notion sync — the archive hook', () => {
   it('writes a meeting row when a room is archived through the office', async () => {
     const { createRoom } = await import('@agent-room/upstash-client');
     await createRoom(store, {
-      code: 'BKR-7NM-2QX',
+      code: 'ABC-DEF-GHR',
       createdBy: 'Owner',
       topic: '상패 견적 회의',
       requireUnusedCode: true,
     });
-    const summary = await captureRoomArchive(store, 'BKR-7NM-2QX', { name: 'owner', kind: 'owner' });
+    const summary = await captureRoomArchive(store, 'ABC-DEF-GHR', { name: 'owner', kind: 'owner' });
     expect(summary.id).toMatch(/^arc_/);
     // The hook loads the sync lazily and announces the archive in the background.
     await waitFor(() => rowCount('meetings') === 1);

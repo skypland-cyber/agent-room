@@ -29,7 +29,7 @@ export const LINK_KEY_PREFIX = 'notion:v1:link:';
  * A second index for meetings: room code → page id.
  *
  * An archive is keyed by `arc_xxx` but a project, a deliverable and a person all
- * know the room as `AEM-6BT-B3P`. Keeping the room code in its own key lets a
+ * know the room as `ABC-DEF-GHJ`. Keeping the room code in its own key lets a
  * project row link its meetings, and a deliverable link the meeting it was made
  * in, without a Notion query.
  */

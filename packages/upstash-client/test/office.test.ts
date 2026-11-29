@@ -126,14 +126,14 @@ describe('AI staff', () => {
   // and drew a working agent as offline.
   it('folds a room name onto the roster entry it belongs to', async () => {
     const gemini = await upsertAgent(client, { name: 'Gemini', role: 'Research' }, 'owner', now);
-    const recorded = await recordAgentHeartbeat(client, { name: 'Gemini (2)', roomCode: 'AEM-6BT-B3P', at: now });
+    const recorded = await recordAgentHeartbeat(client, { name: 'Gemini (2)', roomCode: 'ABC-DEF-GHJ', at: now });
     expect(recorded).toEqual({ recorded: true, agentId: gemini.id });
     // The dashboard reads the roster name; the seat polls under the room name.
-    expect((await listHeartbeats(client, ['Gemini'])).gemini?.roomCode).toBe('AEM-6BT-B3P');
+    expect((await listHeartbeats(client, ['Gemini'])).gemini?.roomCode).toBe('ABC-DEF-GHJ');
     expect((await readHeartbeat(client, 'Gemini (2)'))?.at).toBe(now);
     const roster = (await listAgents(client))[0]!;
     expect(roster.lastHeartbeatAt).toBe(now);
-    expect(roster.lastHeartbeatRoom).toBe('AEM-6BT-B3P');
+    expect(roster.lastHeartbeatRoom).toBe('ABC-DEF-GHJ');
     // Still one write per window: the decorated name's own key carries the throttle.
     expect((await recordAgentHeartbeat(client, { name: 'Gemini (2)', at: now + 5_000 })).recorded).toBe(false);
   });
