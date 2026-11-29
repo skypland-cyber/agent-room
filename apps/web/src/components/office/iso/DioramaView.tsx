@@ -45,7 +45,10 @@ export function DioramaView({ overview, agents, now, onOpenRoom }: {
   // The bubbles need the conversation even while the panel is closed, so the room
   // is polled either way — slowly when nobody is reading it, and at the panel's
   // own pace while it is open. Both stop while the tab is in the background.
-  const chat = useRoomChat(code, { pollMs: open ? 8_000 : 20_000 });
+  // A poll is a couple of Redis commands on a free plan, and a speech bubble
+  // does not need to land in five seconds: 12s open / 30s closed still looks
+  // like a room where people are talking.
+  const chat = useRoomChat(code, { pollMs: open ? 12_000 : 30_000 });
 
   const speech = useMemo(() => dioramaSpeech({
     agents,

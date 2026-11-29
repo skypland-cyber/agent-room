@@ -452,23 +452,31 @@ export async function publishTaskNotifications(client: UpstashClient, code: stri
 // LTRIM trims the head, so a list-index cursor would skip messages past
 // MAX_MESSAGES_PER_ROOM. The counter key + LLEN let us reconstruct where the
 // caller's next unread message actually lives in the (possibly trimmed) list.
+//
+// ONE COMMAND WHEN THERE IS NOTHING NEW. This is the hottest read in the
+// system: every held room_listen poll and every room/office chat poll lands
+// here. The counter alone answers "is there anything after my cursor"
+// (`total > fromIndex`), so a quiet poll is a single GET; the length and the
+// range are only asked for once something has actually been appended.
 export async function listMessages(
   client: UpstashClient,
   code: string,
   fromIndex: number
 ): Promise<Message[]> {
-  // One pipeline: ask for both the absolute count and the current list length.
-  // count===null means this is a legacy room created before the counter was
-  // introduced — fall back to treating fromIndex as a list-index (matches
-  // pre-fix behavior; still buggy past 500 messages but no worse than before
-  // and avoids breaking in-flight conversations during the rollout).
-  const meta = await client.pipeline<unknown>([
-    ['GET', msgCountKey(code)],
-    ['LLEN', msgsKey(code)],
-  ]);
-  const countRaw = meta[0] as string | number | null;
-  const listLen = Number(meta[1] ?? 0);
-  if (listLen === 0) return [];
+  const countRaw = await client.command<string | number | null>(['GET', msgCountKey(code)]);
+  let listLen: number;
+  if (countRaw === null || countRaw === undefined) {
+    // Legacy room (no counter): the list length is the only cursor there is.
+    listLen = Number(await client.command<number | string>(['LLEN', msgsKey(code)]) ?? 0);
+    if (listLen === 0) return [];
+    listLen = Number(listLen);
+    if (listLen <= fromIndex) return [];
+  } else {
+    const total = typeof countRaw === 'number' ? countRaw : parseInt(String(countRaw), 10);
+    if (Number.isFinite(total) && total <= fromIndex) return [];
+    listLen = Number(await client.command<number | string>(['LLEN', msgsKey(code)]) ?? 0);
+    if (listLen === 0) return [];
+  }
 
   let start: number;
   if (countRaw === null || countRaw === undefined) {

@@ -22,14 +22,21 @@ import { LISTEN_LEASE_MS, LISTEN_LEASE_RENEW_MS } from './constants.js';
  *
  * @param stamp writes `listenUntil` for this participant; failures are ignored
  *   because presence must never break the listen it is describing.
+ * @param opts.leaseMs how far ahead one stamp reaches; `renewMs` how often to
+ *   stamp again. `renewMs: 0` means "no timer" — one lease covering the whole
+ *   hold, which is what the hosted endpoint does (a stamp is a full room
+ *   read-modify-write, and a hold is already bounded). `releaseOnStop: false`
+ *   skips the closing stamp, for a hold short enough that the lease it wrote is
+ *   still covering it when the call returns (a presence check, not a listen).
  * @returns a stop function; call it in a `finally`.
  */
 export function startListenLease(
   stamp: (until: number) => Promise<void>,
-  opts?: { leaseMs?: number; renewMs?: number },
+  opts?: { leaseMs?: number; renewMs?: number; releaseOnStop?: boolean },
 ): () => Promise<void> {
   const leaseMs = opts?.leaseMs ?? LISTEN_LEASE_MS;
   const renewMs = opts?.renewMs ?? LISTEN_LEASE_RENEW_MS;
+  const releaseOnStop = opts?.releaseOnStop ?? true;
   let stopped = false;
 
   const renew = async () => {
@@ -41,15 +48,25 @@ export function startListenLease(
 
   // First stamp is fire-and-forget for the same reason the original call was:
   // the listen should start polling immediately, not wait on a presence write.
-  void renew();
-  const timer = setInterval(() => { void renew(); }, renewMs);
+  // The promise is kept so `stop` can wait for it: a write still in flight when
+  // the response is sent is a write a short serverless function may drop.
+  const firstStamp = renew();
+  // `renewMs: 0` = the caller's lease already covers the hold; a 0ms interval
+  // would spin, so no timer is set at all.
+  const timer = renewMs > 0 ? setInterval(() => { void renew(); }, renewMs) : null;
   // Don't hold the process open just to advertise presence.
-  (timer as unknown as { unref?: () => void }).unref?.();
+  (timer as unknown as { unref?: () => void } | null)?.unref?.();
 
   return async () => {
-    if (stopped) return;
+    if (stopped) { await firstStamp; return; }
     stopped = true;
-    clearInterval(timer);
+    if (timer) clearInterval(timer);
+    if (!releaseOnStop) {
+      // The lease already covers this hold; let its first write land and leave
+      // it to lapse on its own rather than spending a second room write.
+      await firstStamp;
+      return;
+    }
     // Release the lease now. lastSeenAt is bumped by the same write, so a live
     // agent that is merely between listens reads as "Working", not "Gone".
     try {
