@@ -1334,10 +1334,12 @@ export async function saveDailyCheck(
     }
     let next = base;
     if (Array.isArray(change.items)) {
-      // Nothing stored yet means nothing to lose; otherwise the caller must have
-      // built this list from the revision that is still there. The revision is a
-      // counter rather than a timestamp: two saves can share a millisecond.
-      if (current && change.expectedRevision !== base.revision) {
+      // The caller must have built this list from the revision that is still
+      // there — including the seed, whose revision is 0. A stored document that
+      // was deleted and re-seeded must not be restored by an old client holding
+      // a revision from before. The revision is a counter rather than a
+      // timestamp: two saves can share a millisecond.
+      if (change.expectedRevision !== base.revision) {
         throw new DailyCheckStaleError(base.revision);
       }
       next = normalizeDailyCheck({ items: change.items, memo: base.memo, updatedBy: actor }, now, { strict: true });

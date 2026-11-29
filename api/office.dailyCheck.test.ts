@@ -221,6 +221,24 @@ describe('daily check', () => {
     expect(ok.jsonBody.dailyCheck.revision).toBe(3);
   });
 
+  it('treats an untouched seed as revision 0, so an old client cannot restore a list', async () => {
+    const cookie = await signIn();
+    const stale = await call('dailyCheck.save', {
+      items: [{ id: 'x', title: 'x' }],
+      expectedRevision: 42,
+    }, cookie);
+    expect(stale.statusCode).toBe(409);
+    expect(stale.jsonBody).toMatchObject({ error: 'stale_daily_check', currentRevision: 0 });
+    expect(fake.store.has(KEY)).toBe(false);
+
+    const ok = await call('dailyCheck.save', {
+      items: [{ id: 'x', title: 'x' }],
+      expectedRevision: 0,
+    }, cookie);
+    expect(ok.statusCode).toBe(200);
+    expect(ok.jsonBody.dailyCheck.revision).toBe(1);
+  });
+
   it('refuses an impossible due day inside a whole-list replace', async () => {
     const cookie = await signIn();
     const res = await call('dailyCheck.save', {
