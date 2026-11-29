@@ -615,24 +615,24 @@ function chatMessage(message: Message): OfficeChatMessage {
  */
 async function handleRoomChat(store: ReturnType<typeof officeStore>, body: Record<string, unknown>, res: VercelResponse): Promise<void> {
   const code = requireCode(body);
-  const room = await office.getRoom(store, code);
   const total = await office.getMessageTotalCount(store, code);
   const since = num(body.since);
-
-  let messages: Message[];
-  let reset = false;
-  if (total === null) {
-    // A room old enough to predate the counter: its length is the only cursor.
-    const all = await office.listMessages(store, code, 0);
-    reset = since !== undefined;
-    messages = all.slice(-ROOM_CHAT_TAIL);
-  } else if (since !== undefined && since >= 0 && since <= total && total - since <= ROOM_CHAT_MAX_CATCHUP) {
-    messages = since === total ? [] : await office.listMessages(store, code, since);
-  } else {
-    // First read, or a poll that fell too far behind to be a conversation.
-    reset = since !== undefined;
-    messages = await office.listMessages(store, code, Math.max(0, total - ROOM_CHAT_TAIL));
+  // The counter expires no later than its room and is removed together with
+  // it on delete. Full reads still refresh room status and the roster.
+  if (total !== null && since === total && !bool(body.digest) && !bool(body.full)) {
+    send(res, 200, { unchanged: true, messages: [], total });
+    return;
   }
+  const room = await office.getRoom(store, code);
+
+  const window = total === null ? null : since === total ? { total, reset: false, messages: [] } : await office.readRoomChatWindow(
+    store, code, since, ROOM_CHAT_TAIL, ROOM_CHAT_MAX_CATCHUP,
+  );
+  // Legacy rooms have no absolute cursor. Read a tail and reset each update,
+  // retaining the existing behavior for data written before the counter.
+  const messages = window?.messages ?? (await office.listMessages(store, code, 0)).slice(-ROOM_CHAT_TAIL);
+  const reset = window?.reset ?? since !== undefined;
+  const cursor = window?.total ?? messages.length;
 
   const payload: OfficeRoomChat = {
     room: {
@@ -652,19 +652,19 @@ async function handleRoomChat(store: ReturnType<typeof officeStore>, body: Recor
       })),
     },
     messages: messages.map(chatMessage),
-    total: total ?? (since ?? 0) + messages.length,
+    total: cursor,
     ...(reset ? { reset: true } : {}),
   };
 
   if (bool(body.digest)) {
     // The minutes read the last stretch of the same conversation, not the poll's
     // window: a decision from this morning still belongs in today's minutes.
-    const floor = total === null ? 0 : Math.max(0, total - ROOM_DIGEST_WINDOW);
-    const window = total !== null && floor === 0 && messages.length >= Math.max(0, (total ?? 0) - ROOM_CHAT_TAIL)
+    const floor = window ? Math.max(0, window.total - ROOM_DIGEST_WINDOW) : 0;
+    const digestMessages = window && floor === 0 && messages.length === window.total
       ? [...messages]
       : await office.listMessages(store, code, floor);
     const board = await office.getTaskBoard(store, code).catch(() => null);
-    payload.digest = buildRoomDigest({ messages: window, tasks: board?.tasks ?? [] });
+    payload.digest = buildRoomDigest({ messages: digestMessages, tasks: board?.tasks ?? [] });
   }
 
   send(res, 200, payload);

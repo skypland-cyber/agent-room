@@ -166,6 +166,18 @@ function run(fake: FakeRedis, cmd: unknown[]): unknown {
     case 'EXPIRE': case 'EXPIREAT': case 'PEXPIRE': return 1;
     case 'EVAL': {
       const script = String(cmd[1]);
+      if (script.startsWith('-- room-chat-window')) {
+        const counter = str(store, String(cmd[3]));
+        if (counter === null) return [-1, 0, []];
+        const total = Number(counter);
+        const since = Number(cmd[5]);
+        const difference = total - since;
+        const useTail = since < 0 || difference < 0 || difference > Number(cmd[7]);
+        const take = useTail ? Math.min(total, Number(cmd[6])) : difference;
+        const entries = store.get(String(cmd[4]));
+        const rows = Array.isArray(entries) && take > 0 ? entries.slice(-take) : [];
+        return [total, useTail && since >= 0 ? 1 : 0, rows];
+      }
       if (script.startsWith('-- office-cas')) return officeCas(store, cmd);
       if (script.startsWith('-- rate-limit')) {
         const rateKey = String(cmd[3]);

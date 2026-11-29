@@ -831,7 +831,8 @@ export interface OfficeChatRoom {
  * screenful behind), so the panel replaces the transcript instead of appending.
  */
 export interface OfficeRoomChat {
-  room: OfficeChatRoom;
+  room?: OfficeChatRoom;
+  unchanged?: boolean;
   messages: OfficeChatMessage[];
   total: number;
   reset?: boolean;
@@ -930,6 +931,8 @@ export interface OfficeSettings {
    * `AUTO_CLOSE_EMPTY_ROOM_MINUTES` in the deployment overrides this.
    */
   autoCloseEmptyRoomMinutes: number;
+  /** Office chat defaults to this room; empty leaves the lounge unconfigured. */
+  loungeRoomCode: string;
 }
 
 export const OFFICE_DEFAULT_SETTINGS: OfficeSettings = {
@@ -941,6 +944,7 @@ export const OFFICE_DEFAULT_SETTINGS: OfficeSettings = {
   autoHandoff: true,
   requireQa: false,
   autoCloseEmptyRoomMinutes: 10,
+  loungeRoomCode: '',
 };
 
 export function normalizeOfficeSettings(input: Partial<Record<keyof OfficeSettings, unknown>>): OfficeSettings {
@@ -950,6 +954,7 @@ export function normalizeOfficeSettings(input: Partial<Record<keyof OfficeSettin
   };
   const bool = (value: unknown, fallback: boolean) => (value === true ? true : value === false ? false : fallback);
   const ratio = Number(input.warnRatio);
+  const loungeRoomCode = typeof input.loungeRoomCode === 'string' ? input.loungeRoomCode.trim() : '';
   return {
     dailyRequestBudget: num(input.dailyRequestBudget, OFFICE_DEFAULT_SETTINGS.dailyRequestBudget, 100, 10_000_000),
     warnRatio: Number.isFinite(ratio) && ratio > 0.1 && ratio <= 1 ? ratio : OFFICE_DEFAULT_SETTINGS.warnRatio,
@@ -958,6 +963,7 @@ export function normalizeOfficeSettings(input: Partial<Record<keyof OfficeSettin
     autoRetryLimit: num(input.autoRetryLimit, OFFICE_DEFAULT_SETTINGS.autoRetryLimit, 0, 10),
     autoHandoff: bool(input.autoHandoff, OFFICE_DEFAULT_SETTINGS.autoHandoff),
     requireQa: bool(input.requireQa, OFFICE_DEFAULT_SETTINGS.requireQa),
+    loungeRoomCode: /^[A-Z0-9]{3}-[A-Z0-9]{3}-[A-Z0-9]{3}$/.test(loungeRoomCode) ? loungeRoomCode : '',
     // 0 is a real choice (off); a missing or unusable value keeps the default.
     autoCloseEmptyRoomMinutes: input.autoCloseEmptyRoomMinutes === 0 || input.autoCloseEmptyRoomMinutes === '0'
       ? 0

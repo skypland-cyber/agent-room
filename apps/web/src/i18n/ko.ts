@@ -80,6 +80,14 @@ export const ko = {
 
   // ── team chat (팀 채팅방) ────────────────────────────────────────────────
   'chat.title': '팀 채팅방',
+  'chat.loungeTab': 'AI 채팅',
+  'chat.loungeCode': 'AI 채팅 기본 방',
+  'chat.loungeCodeHint': '상시 대기실 코드를 넣거나 비워 두세요.',
+  'chat.selectRoom': '대화할 방 선택',
+  'chat.selectRoomHint': '열려 있는 방을 선택하거나 AI 채팅 기본 방을 설정하세요.',
+  'chat.configure': '한도 및 설정 열기',
+  'chat.lastSeen': '마지막 확인 {time}',
+  'chat.mentions': '대화 상대 멘션',
   'chat.roomLabel': '회의실 선택',
   'chat.close': '접기',
   'chat.tab.chat': '대화',

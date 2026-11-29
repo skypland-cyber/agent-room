@@ -13,6 +13,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import type { OfficeOverview, OfficeTemplate } from '@agent-room/shared';
 import { AgentRoomLogo } from '../components/AgentRoomLogo.js';
 import { LanguageToggle } from '../components/LanguageToggle.js';
+import { DioramaView } from '../components/office/iso/DioramaView.js';
 import { ControlCenter, type ControlCenterTab } from '../components/office/iso/ControlCenter.js';
 import { OfficeStaffPanel } from '../components/office/OfficeStaffPanel.js';
 import { OfficeProjectsPanel } from '../components/office/OfficeProjectsPanel.js';
@@ -28,7 +29,7 @@ import { listTemplates, officeLogin, officeLogout, officeOverview, officeStatus,
 import { errorText, setupStepsText, warningText } from '../i18n/errors.js';
 import { useI18n, type MessageKey } from '../i18n/index.js';
 
-type TabKey = 'floor' | 'work' | 'dailycheck' | 'staff' | 'projects' | 'record' | 'recurring' | 'limits';
+type TabKey = 'floor' | 'lounge' | 'work' | 'dailycheck' | 'staff' | 'projects' | 'record' | 'recurring' | 'limits';
 
 /**
  * How often a visible tab re-reads the dashboard. The office's free tier allows
@@ -39,6 +40,7 @@ type TabKey = 'floor' | 'work' | 'dailycheck' | 'staff' | 'projects' | 'record' 
  */
 const POLL_MS: Record<TabKey, number> = {
   floor: 240_000,
+  lounge: 240_000,
   work: 120_000,
   // The daily check has a key of its own that the tab reads once when it opens
   // (`dailyCheck.get`); this number only paces the overview here.
@@ -52,6 +54,7 @@ const POLL_MS: Record<TabKey, number> = {
 
 const TABS: Array<{ key: TabKey; labelKey: MessageKey; badge?: (overview: OfficeOverview) => number }> = [
   { key: 'floor', labelKey: 'office.tab.floor' },
+  { key: 'lounge', labelKey: 'chat.loungeTab' },
   { key: 'work', labelKey: 'office.tab.work', badge: overview => overview.counts.pendingApproval },
   { key: 'dailycheck', labelKey: 'office.tab.dailyCheck' },
   { key: 'staff', labelKey: 'office.tab.staff' },
@@ -365,6 +368,9 @@ export function Office() {
             onOpenRoom={code => navigate(`/r/${code}`)}
             onChanged={onChanged}
           />
+        ) : tab === 'lounge' ? (
+          <DioramaView overview={overview} agents={overview.agents} now={overview.generatedAt}
+            lounge onOpenRoom={code => navigate(`/r/${code}`)} onLoungeSettings={() => setTab('limits')} />
         ) : tab === 'work' ? (
           <OfficeWorkPanel overview={overview} onChanged={onChanged} />
         ) : tab === 'dailycheck' ? (
