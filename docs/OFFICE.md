@@ -179,11 +179,13 @@ memo; the assistant syncs what a run actually found through the same action. A
 row is written one at a time — `dailyCheck.save { patch: { id, status, note } }`
 — so a click in the dashboard and a sync from a scheduled run cannot overwrite
 each other. Replacing the whole list (`items`) is the one write that could erase
-somebody else's row, so it must carry `expectedRevision` (the `updatedAt` it was
-built from); a mismatch is `409 stale_daily_check` with the version now in force.
-A stored document that cannot be read is never overwritten — `409
-daily_check_unreadable` instead, so a broken value is not replaced by an empty
-list.
+somebody else's row, so it must carry `expectedRevision` — the document's
+`revision`, a counter the seed starts at 0 and every save increments (a
+timestamp cannot tell two saves in one millisecond apart). A mismatch is `409
+stale_daily_check` with `currentRevision`; a row with an impossible `dueAt` is
+`400 invalid_input`. A stored document that cannot be read is never overwritten:
+`500 daily_check_corrupt` leaves the bytes alone instead of replacing them with
+an empty list.
 
 ### AI staff
 

@@ -35,12 +35,22 @@
 
 | 항목 | 결과 |
 | --- | --- |
-| `npm run test:api` | **349 통과** (기존 341 + 신규 8) |
-| package 테스트 (`npm test`) | shared **233** · upstash-client **30** (7 skip) · room-persistence **332** |
+| `npm run test:api` | **353 통과** (기존 341 + 신규 12) |
+| package 테스트 (`npm test`) | shared **237** · upstash-client **30** (7 skip) · room-persistence **332** |
 | `npm test -w apps/web` | **258 통과** (기존 257 + 신규 1) |
 | `npm run build:ordered` | 성공 |
 | `tsc -p api`, web `tsc --noEmit` | 통과 |
 | Vercel 프리뷰 | 배포 **성공**(`agent-room-git-feat-office-daily-check-skypland-4973.vercel.app`, `/office` 200) |
+
+## 교차 검수 반영 (Claude T-01 → Codex 검수)
+
+Claude의 리뷰에서 나온 A~D를 머지 전 수정으로 반영했습니다(작성: Claude, 적용: 망고).
+
+- **A 개인정보** — 시드 마감을 중립 예시 1건으로. 실제 일정은 `dailyCheck.save`로 Redis에만.
+- **B 목록 교체 동시성** — `items` 저장에 `expectedRevision`(마지막으로 읽은 `updatedAt`) 요구, 불일치는 `409 stale_daily_check` + `currentRevision`. `patch`는 CAS 재시도 안에서 최신 문서 위에 적용되어 덮어써지지 않습니다.
+- **C 날짜 검증** — `2026-12-7`·`2026-02-30`은 400, `''`/`null`은 명시적 비우기.
+- **D 손상 문서 보호** — 파싱 실패·배열·null·`items` 없는 객체는 `409 daily_check_unreadable`, 기존 바이트 보존(빈 목록으로 덮지 않음).
+- **E** daily 행의 `dueAt` 제거, **자정 안내 문구**(ko/en) 추가.
 
 프리뷰에서 로그인은 못했습니다 — Preview 환경에 `ADMIN_PASSWORD`가 없어 `status.configured=false`로 내려옵니다(기존 `/office`와 같은 조건, 코드 무관). 그래서 API 동작은 로컬 가짜 Redis로 실제 핸들러를 돌려 확인했고, 화면은 로컬 빌드 번들로 확인했습니다.
 

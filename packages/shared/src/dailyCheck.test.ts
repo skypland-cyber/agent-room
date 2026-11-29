@@ -21,6 +21,7 @@ const now = Date.parse('2026-11-30T03:00:00Z'); // 12:00 KST on 11-30
 describe('seed', () => {
   it('carries the standing routines and one placeholder deadline, all pending', () => {
     const doc = seedDailyCheck(now);
+    expect(doc).toMatchObject({ revision: 0, updatedAt: 0 });
     expect(doc.items).toHaveLength(DAILY_CHECK_SEED_DAILY.length + DAILY_CHECK_SEED_ONEOFF.length);
     expect(doc.items.every(item => item.status === 'pending')).toBe(true);
     expect(doc.items.find(item => item.id === 'blog')).toMatchObject({ kind: 'daily', when: '21:20' });
@@ -144,6 +145,15 @@ describe('normalise', () => {
     expect(doc.items[0]).not.toHaveProperty('secret');
     expect(doc.items[0]!.kind).toBe('daily');
     expect(doc.items[0]!.when).toBe('매일');
+  });
+});
+
+describe('strict rows', () => {
+  it('refuses an impossible due day sent by a caller, but reads a stored one leniently', () => {
+    expect(() => normalizeDailyCheck({ items: [{ id: 'x', title: 'y', dueAt: '2026-02-30' }] }, now, { strict: true }))
+      .toThrow(/real day/);
+    const lenient = normalizeDailyCheck({ items: [{ id: 'x', title: 'y', dueAt: '2026-02-30' }] }, now);
+    expect(lenient.items[0]!.dueAt).toBeUndefined();
   });
 });
 

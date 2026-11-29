@@ -60,6 +60,12 @@ export interface DailyCheckItem {
 
 export interface OfficeDailyCheck {
   version: number;
+  /**
+   * Per-write counter, starting at 0 for the seed. A whole-list replace must name
+   * the revision it was built from, and a millisecond cannot tell two writes
+   * apart the way this can.
+   */
+  revision: number;
   updatedAt: number;
   updatedBy?: string;
   /** A free line the assistant can leave for the boss ("이번 주는 매출 0건"). */
@@ -126,7 +132,8 @@ export const DAILY_CHECK_SEED_ONEOFF: Array<Pick<DailyCheckItem, 'id' | 'title' 
 export function seedDailyCheck(now: number): OfficeDailyCheck {
   return {
     version: DAILY_CHECK_VERSION,
-    updatedAt: now,
+    revision: 0,
+    updatedAt: 0,
     updatedBy: 'seed',
     items: [
       ...DAILY_CHECK_SEED_DAILY.map((row, index) => ({
@@ -163,7 +170,7 @@ export function isDay(value: unknown): value is string {
  * an input error rather than something to guess at: the caller is an assistant
  * or the boss, both of whom can be told exactly which field was wrong.
  */
-export function normalizeDailyCheckItem(input: unknown, kind: DailyCheckKind, index: number): DailyCheckItem {
+export function normalizeDailyCheckItem(input: unknown, kind: DailyCheckKind, index: number, strict = false): DailyCheckItem {
   const row = (input ?? {}) as Record<string, unknown>;
   const id = text(row.id, 60);
   if (!id) throw new OfficeInputError(`Item ${index + 1} needs an id.`, `items.${index}.id`);
@@ -174,6 +181,11 @@ export function normalizeDailyCheckItem(input: unknown, kind: DailyCheckKind, in
   const itemKind = row.kind === undefined ? kind : row.kind;
   if (itemKind !== 'daily' && itemKind !== 'oneoff') {
     throw new OfficeInputError(`Item ${id} must be daily or oneoff.`, `items.${index}.kind`);
+  }
+  // A caller sending rows is told about a typo; a document already in storage is
+  // read leniently, because refusing to read it would hide every other row too.
+  if (strict && row.dueAt !== undefined && row.dueAt !== '' && row.dueAt !== null && !isDay(row.dueAt)) {
+    throw new OfficeInputError(`Item ${id} has a dueAt that is not a real day (YYYY-MM-DD).`, `items.${index}.dueAt`);
   }
   const dueAt = isDay(row.dueAt) ? row.dueAt : undefined;
   const day = isDay(row.day) ? row.day : undefined;
@@ -199,23 +211,31 @@ export function normalizeDailyCheckItem(input: unknown, kind: DailyCheckKind, in
 }
 
 /** A whole document, normalised. Unknown fields are dropped, not carried along. */
-export function normalizeDailyCheck(input: unknown, now: number): OfficeDailyCheck {
+export function normalizeDailyCheck(
+  input: unknown,
+  now: number,
+  options: { strict?: boolean } = {},
+): OfficeDailyCheck {
   const doc = (input ?? {}) as Record<string, unknown>;
   const rows = Array.isArray(doc.items) ? doc.items : [];
   if (rows.length > DAILY_CHECK_LIMIT) {
     throw new OfficeInputError(`The daily check holds at most ${DAILY_CHECK_LIMIT} rows.`, 'items');
   }
-  const items = rows.map((row, index) => normalizeDailyCheckItem(row, 'daily', index));
+  const items = rows.map((row, index) => normalizeDailyCheckItem(row, 'daily', index, options.strict === true));
   const ids = new Set<string>();
   for (const item of items) {
     if (ids.has(item.id)) throw new OfficeInputError(`Item id ${item.id} appears twice.`, 'items');
     ids.add(item.id);
   }
   const updatedAt = Number(doc.updatedAt);
+  const revision = Number(doc.revision);
   const memo = text(doc.memo, DAILY_CHECK_MEMO_MAX);
   return {
     version: DAILY_CHECK_VERSION,
-    updatedAt: Number.isFinite(updatedAt) && updatedAt > 0 ? Math.floor(updatedAt) : now,
+    revision: Number.isFinite(revision) && revision >= 0 ? Math.floor(revision) : 0,
+    // 0 means "the seed nobody has saved yet"; the panel shows its hint instead
+    // of "updated just now" for a document that was never written.
+    updatedAt: Number.isFinite(updatedAt) && updatedAt >= 0 ? Math.floor(updatedAt) : now,
     ...(text(doc.updatedBy, 40) ? { updatedBy: text(doc.updatedBy, 40) } : {}),
     ...(memo ? { memo } : {}),
     items,

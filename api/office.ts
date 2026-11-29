@@ -1054,7 +1054,9 @@ async function handleDailyCheck(
       return;
     }
     if (error instanceof DailyCheckCorruptError) {
-      send(res, 409, { error: 'daily_check_unreadable', message: error.message });
+      // A server-side problem, not a conflict with the caller's version: the
+      // stored bytes stay as they are until somebody restores them.
+      send(res, 500, { error: 'daily_check_corrupt', message: error.message });
       return;
     }
     throw error;

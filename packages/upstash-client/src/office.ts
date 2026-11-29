@@ -1335,11 +1335,12 @@ export async function saveDailyCheck(
     let next = base;
     if (Array.isArray(change.items)) {
       // Nothing stored yet means nothing to lose; otherwise the caller must have
-      // built this list from the version that is still there.
-      if (current && change.expectedRevision !== base.updatedAt) {
-        throw new DailyCheckStaleError(base.updatedAt);
+      // built this list from the revision that is still there. The revision is a
+      // counter rather than a timestamp: two saves can share a millisecond.
+      if (current && change.expectedRevision !== base.revision) {
+        throw new DailyCheckStaleError(base.revision);
       }
-      next = normalizeDailyCheck({ items: change.items, memo: base.memo, updatedBy: actor }, now);
+      next = normalizeDailyCheck({ items: change.items, memo: base.memo, updatedBy: actor }, now, { strict: true });
     }
     if (change.patch && typeof change.patch === 'object') {
       next = applyDailyCheckPatch(next, change.patch, actor, now);
@@ -1349,7 +1350,7 @@ export async function saveDailyCheck(
       next = { ...next, ...(memo ? { memo } : {}) };
       if (!memo) delete next.memo;
     }
-    next = { ...next, version: DAILY_CHECK_VERSION, updatedAt: now, updatedBy: actor };
+    next = { ...next, version: DAILY_CHECK_VERSION, revision: base.revision + 1, updatedAt: now, updatedBy: actor };
     saved = next;
     return JSON.stringify(next);
   });
