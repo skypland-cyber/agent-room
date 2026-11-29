@@ -20,6 +20,7 @@ import { OfficeAutomationPanel } from './OfficeAutomationPanel.js';
 import { OfficeSettingsPanel } from './OfficeSettingsPanel.js';
 import { OfficeArchivePanel } from './OfficeArchivePanel.js';
 import { OfficeTodayCard, UsageGauge } from './OfficeTodayCard.js';
+import { OfficeDailyCheckPanel } from './OfficeDailyCheckPanel.js';
 
 const now = 1_800_000_000_000;
 
@@ -429,6 +430,20 @@ describe('office screens render', () => {
     expect(html).toContain('종료된 회의실입니다');
     expect(html).not.toContain('팀에게 말하기');
     expect(html).toContain('활성 회의실이 없습니다.');
+  });
+
+  it('renders the daily check tab with its three sections and no invented rows', () => {
+    // The panel reads its own key in an effect, so the server render is the
+    // loading state: the sections exist, and no routine is claimed to have run.
+    const html = renderToStaticMarkup(<OfficeDailyCheckPanel overview={overview} />);
+    expect(html).toContain('오늘의 일일 체크');
+    expect(html).toContain('매일 자동 체크 루틴');
+    expect(html).toContain('오피스 실시간 지표');
+    expect(html).toContain('다가오는 마감');
+    expect(html).toContain('일일 체크를 읽고 있습니다…');
+    // The live half comes from the overview that is already loaded.
+    expect(html).toContain('3/5');
+    expect(html).not.toContain('루틴 완료');
   });
 
   it('renders the workshop routines before their status has arrived', () => {
