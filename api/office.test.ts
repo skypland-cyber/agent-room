@@ -615,3 +615,47 @@ describe('the review queue evidence', () => {
     expect(JSON.stringify(res.jsonBody)).not.toContain('abcd1234');
   });
 });
+
+describe('office lounge incremental chat', () => {
+  it('skips the room GET only for a known unchanged cursor', async () => {
+    const cookie = await signIn();
+    const code = 'ABC-DEF-GHJ';
+    const { createRoom } = await import('@agent-room/upstash-client');
+    const { createRemoteRoomClient } = await import('./_mcpRoomClient.js');
+    await createRoom(createRemoteRoomClient(undefined).store, { code, topic: 'Lounge', createdBy: 'Owner' });
+    fake.store.set(`room-msg-count:${code}`, '2');
+    const line = (id: number, text: string, time: number) => JSON.stringify({
+      id, type: 'msg', name: 'Owner', role: 'Host', color: '#0f172a', initials: 'OW',
+      client: 'web', text, time,
+    });
+    fake.store.set(`room-msgs:${code}`, [
+      line(1, 'First', 1),
+      line(2, 'Second', 2),
+    ]);
+    await call('rooms.chat', { code, full: true }, cookie); // warm the daily request counter
+    fake.log.length = 0;
+
+    const unchanged = await call('rooms.chat', { code, since: 2 }, cookie);
+    expect(unchanged.statusCode).toBe(200);
+    expect(unchanged.jsonBody).toEqual({ unchanged: true, messages: [], total: 2 });
+    expect(fake.log.map(command => command[0])).toEqual(['INCR', 'GET']);
+    expect(fake.log[1]).toEqual(['GET', `room-msg-count:${code}`]);
+
+    for (const options of [{ full: true }, { digest: true }]) {
+      fake.log.length = 0;
+      const refreshed = await call('rooms.chat', { code, since: 2, ...options }, cookie);
+      expect(refreshed.jsonBody.room.code).toBe(code);
+      expect(fake.log).toContainEqual(['GET', `room:${code}`]);
+    }
+
+    fake.log.length = 0;
+    const changed = await call('rooms.chat', { code, since: 1 }, cookie);
+    expect(changed.jsonBody.room.code).toBe(code);
+    expect(changed.jsonBody.messages.map((message: { id: number }) => message.id)).toEqual([2]);
+    expect(fake.log.map(command => command[0])).toEqual(['INCR', 'GET', 'GET', 'EVAL']);
+
+    fake.store.delete(`room:${code}`);
+    fake.store.delete(`room-msg-count:${code}`);
+    expect((await call('rooms.chat', { code, since: 2 }, cookie)).statusCode).toBe(404);
+  });
+});

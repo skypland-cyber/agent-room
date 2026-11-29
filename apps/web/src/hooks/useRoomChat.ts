@@ -1,22 +1,12 @@
-// The office's team chat: one room's conversation, kept as fresh as the free
-// tier can afford, and the boss's own line into it.
-//
-// The panel polls faster than any other office screen (an agent answering is
-// only worth watching while it answers), so the poll is the cheap shape the API
-// offers: the cursor it already holds, and nothing else. The board and the live
-// minutes are only read when the 회의록 tab is opened.
-//
-// One hook feeds both readers of the same conversation — the chat panel and the
-// speech bubbles over the staff in the diorama — so the picture and the panel
-// can never show two different moments of the room.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { OfficeChatMessage, OfficeChatRoom, OfficeRoomDigest } from '@agent-room/shared';
-import { roomChat, sayToRoom } from '../lib/officeApi.js';
+import { OfficeApiError, roomChat, sayToRoom } from '../lib/officeApi.js';
 
-/** How often an open panel re-reads the room. */
 export const CHAT_POLL_MS = 8_000;
-/** How many lines the panel keeps: enough to scroll back through a meeting. */
 export const CHAT_KEEP = 120;
+
+type ReadOptions = { full?: boolean; digest?: boolean };
+type ReadResult = { ok: boolean; grew: boolean };
 
 export interface RoomChat {
   room: OfficeChatRoom | null;
@@ -26,21 +16,144 @@ export interface RoomChat {
   error: string | null;
   sending: boolean;
   sendError: string | null;
+  lastSeen: number | null;
   send: (text: string) => Promise<boolean>;
   refresh: () => void;
   loadDigest: () => void;
 }
 
-function mergeMessages(current: OfficeChatMessage[], incoming: OfficeChatMessage[], replace: boolean): OfficeChatMessage[] {
-  if (replace) return incoming.slice(-CHAT_KEEP);
-  const seen = new Set(current.map(message => message.id));
-  const fresh = incoming.filter(message => !seen.has(message.id));
-  return fresh.length === 0 ? current : [...current, ...fresh].slice(-CHAT_KEEP);
+function appendMessages(current: OfficeChatMessage[], incoming: OfficeChatMessage[]): OfficeChatMessage[] {
+  const ids = new Set(current.map(message => message.id));
+  const merged = [...current];
+  for (const message of incoming) {
+    if (!ids.has(message.id)) {
+      ids.add(message.id);
+      merged.push(message);
+    }
+  }
+  return merged.slice(-CHAT_KEEP);
 }
 
-export function useRoomChat(code: string | undefined, options: { active?: boolean; pollMs?: number } = {}): RoomChat {
+/** Keep confirmed order even if a locally posted message arrived before the preceding read. */
+export function reconcileRoomMessages(
+  current: OfficeChatMessage[],
+  incoming: OfficeChatMessage[],
+  pending: Map<number, OfficeChatMessage>,
+  reset: boolean,
+): OfficeChatMessage[] {
+  const confirmed = reset ? [] : current.filter(message => !pending.has(message.id));
+  for (const message of incoming) pending.delete(message.id);
+  return appendMessages(appendMessages(confirmed, incoming), [...pending.values()]);
+}
+
+export function createRoomChatPoller(
+  read: (options: ReadOptions) => Promise<ReadResult>,
+  visible: () => boolean,
+  ended: () => boolean,
+  timers: Pick<Window, 'setTimeout' | 'clearTimeout'>,
+  baseMs: number,
+  ceilingMs: number,
+) {
+  let timer: number | undefined;
+  let delay = baseMs;
+  let quiet = 0;
+  let stopped = false;
+  let busy = false;
+  let pending: ReadOptions | undefined;
+  let scheduleVersion = 0;
+
+  function cancelTimer() {
+    if (timer !== undefined) timers.clearTimeout(timer);
+    timer = undefined;
+  }
+
+  function schedule() {
+    cancelTimer();
+    if (!stopped && !ended() && visible()) timer = timers.setTimeout(() => {
+      timer = undefined;
+      void run({ full: quiet % 10 === 9 });
+    }, delay);
+  }
+
+  async function run(options: ReadOptions) {
+    if (stopped || !visible() || (ended() && !options.full && !options.digest)) return;
+    if (busy) {
+      if (options.full || options.digest) pending = { ...pending, ...options };
+      return;
+    }
+    cancelTimer();
+    busy = true;
+    const started = scheduleVersion;
+    const result = await read(options);
+    busy = false;
+    if (stopped || !visible()) return;
+    if (pending) {
+      const queued = pending;
+      pending = undefined;
+      if (!ended() || queued.digest) {
+        void run(queued);
+        return;
+      }
+    }
+    if (started === scheduleVersion && result.ok) {
+      quiet = result.grew ? 0 : quiet + 1;
+      delay = result.grew ? baseMs : Math.min(ceilingMs, delay * 2);
+    }
+    // When a post or a cadence change already scheduled a timer, leave its
+    // deadline alone. An older response cannot put the caller back to sleep.
+    if (timer === undefined) schedule();
+  }
+
+  function kick() {
+    scheduleVersion += 1;
+    delay = baseMs;
+    quiet = 0;
+    schedule();
+  }
+
+  return {
+    request: (options: ReadOptions) => { void run(options); },
+    kick,
+    configure(nextBase: number, nextCeiling: number) {
+      if (baseMs === nextBase && ceilingMs === nextCeiling) return;
+      baseMs = nextBase;
+      ceilingMs = nextCeiling;
+      kick();
+    },
+    onVisibility() {
+      cancelTimer();
+      if (!visible()) { pending = undefined; return; }
+      scheduleVersion += 1;
+      delay = baseMs;
+      quiet = 0;
+      if (!ended()) void run({ full: true });
+    },
+    stop() {
+      stopped = true;
+      pending = undefined;
+      cancelTimer();
+    },
+  };
+}
+
+interface ChatSession {
+  code: string;
+  poller: ReturnType<typeof createRoomChatPoller>;
+  ended: boolean;
+  sending: boolean;
+  pendingMessages: Map<number, OfficeChatMessage>;
+  messages: OfficeChatMessage[];
+}
+
+export function useRoomChat(code: string | undefined, options: {
+  active?: boolean;
+  pollMs?: number;
+  idleCeilingMs?: number;
+} = {}): RoomChat {
   const active = options.active !== false && Boolean(code);
   const pollMs = options.pollMs ?? CHAT_POLL_MS;
+  const ceilingMs = Math.max(pollMs, options.idleCeilingMs ?? 60_000);
+  const [viewCode, setViewCode] = useState<string>();
   const [room, setRoom] = useState<OfficeChatRoom | null>(null);
   const [messages, setMessages] = useState<OfficeChatMessage[]>([]);
   const [digest, setDigest] = useState<OfficeRoomDigest | null>(null);
@@ -48,92 +161,116 @@ export function useRoomChat(code: string | undefined, options: { active?: boolea
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
+  const [lastSeen, setLastSeen] = useState<number | null>(null);
+  const current = useRef<ChatSession | null>(null);
+  const cadence = useRef({ pollMs, ceilingMs });
 
-  // The cursor is the server's absolute message count. It is a ref because the
-  // interval reads it every eight seconds and must never be a render behind.
-  const cursor = useRef<number | null>(null);
-  const inFlight = useRef(false);
-
-  const pull = useCallback(async (options: { digest?: boolean; reset?: boolean } = {}) => {
-    if (!code) return;
-    if (inFlight.current) return;
-    inFlight.current = true;
-    try {
-      const since = options.reset ? undefined : cursor.current ?? undefined;
-      const payload = await roomChat(code, {
-        ...(since !== undefined ? { since } : {}),
-        ...(options.digest ? { digest: true } : {}),
-      });
-      cursor.current = payload.total;
-      setRoom(payload.room);
-      setMessages(current => mergeMessages(current, payload.messages, Boolean(payload.reset) || options.reset === true));
-      if (payload.digest) setDigest(payload.digest);
-      setError(null);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      inFlight.current = false;
-    }
-  }, [code]);
-
-  // A different room is a different conversation: drop the old one before the
-  // first read, so the panel never shows one room's lines under another's name.
   useEffect(() => {
-    cursor.current = null;
+    cadence.current = { pollMs, ceilingMs };
+    current.current?.poller.configure(pollMs, ceilingMs);
+  }, [pollMs, ceilingMs]);
+
+  useEffect(() => {
+    setViewCode(active ? code : undefined);
     setRoom(null);
     setMessages([]);
     setDigest(null);
     setError(null);
     setSendError(null);
-    if (!code) return undefined;
-    let alive = true;
-    setLoading(true);
-    void pull({ reset: true }).finally(() => { if (alive) setLoading(false); });
-    return () => { alive = false; };
-  }, [code, pull]);
-
-  // Polling slows with the panel closed (and stops with the tab in the
-  // background): the office pays per Redis command, and a closed panel is nobody
-  // watching — but the bubbles over the staff still want to be current.
-  useEffect(() => {
-    if (!active || !code) return undefined;
-    const id = window.setInterval(() => {
-      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
-      void pull();
-    }, pollMs);
-    const onVisible = () => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'visible') void pull();
+    setSending(false);
+    setLoading(false);
+    setLastSeen(null);
+    if (!active || !code) return;
+    let cursor: number | undefined;
+    const visible = () => document.visibilityState === 'visible';
+    const pendingMessages = new Map<number, OfficeChatMessage>();
+    const cadenceOptions = cadence.current;
+    const session: ChatSession = {
+      code, pendingMessages, messages: [], ended: false, sending: false,
+      poller: createRoomChatPoller(async request => {
+        const since = cursor;
+        if (since === undefined) setLoading(true);
+        try {
+          const payload = await roomChat(code, { ...(since === undefined ? {} : { since }), ...request });
+          if (current.current !== session) return { ok: false, grew: false };
+          if (payload.room) {
+            session.ended = payload.room.status !== 'active';
+            setRoom(payload.room);
+          }
+          const grew = since === undefined || payload.total > since;
+          cursor = payload.total;
+          session.messages = reconcileRoomMessages(session.messages, payload.messages, pendingMessages, payload.reset === true);
+          setMessages(session.messages);
+          if (payload.digest) setDigest(payload.digest);
+          setLastSeen(Date.now());
+          setError(null);
+          return { ok: true, grew };
+        } catch (cause) {
+          if (current.current === session) {
+            if (cause instanceof OfficeApiError && cause.status === 404) {
+              session.ended = true;
+              setRoom(null);
+            }
+            setError(cause instanceof Error ? cause.message : String(cause));
+          }
+          return { ok: false, grew: false };
+        } finally {
+          if (current.current === session) setLoading(false);
+        }
+      }, visible, () => session.ended, window, cadenceOptions.pollMs, cadenceOptions.ceilingMs),
     };
-    document.addEventListener('visibilitychange', onVisible);
+    current.current = session;
+    document.addEventListener('visibilitychange', session.poller.onVisibility);
+    session.poller.request({ full: true });
     return () => {
-      window.clearInterval(id);
-      document.removeEventListener('visibilitychange', onVisible);
+      current.current = null;
+      session.poller.stop();
+      document.removeEventListener('visibilitychange', session.poller.onVisibility);
     };
-  }, [active, code, pollMs, pull]);
+  }, [active, code]);
 
-  const refresh = useCallback(() => { void pull(); }, [pull]);
+  const refresh = useCallback(() => {
+    const session = current.current;
+    if (active && session && session.code === code) session.poller.request({ full: true });
+  }, [active, code]);
   const loadDigest = useCallback(() => {
-    void pull({ digest: true, reset: true });
-  }, [pull]);
+    const session = current.current;
+    if (active && session?.code === code) session?.poller.request({ full: true, digest: true });
+  }, [active, code]);
 
   const send = useCallback(async (text: string) => {
     const trimmed = text.trim();
-    if (!code || !trimmed || sending) return false;
+    const session = current.current;
+    if (!active || !code || !trimmed || session?.code !== code || session.ended || session.sending) return false;
+    session.sending = true;
     setSending(true);
     setSendError(null);
     try {
       const result = await sayToRoom(code, trimmed);
-      setMessages(current => mergeMessages(current, [result.message], false));
-      if (typeof result.total === 'number') cursor.current = result.total;
-      else cursor.current = (cursor.current ?? 0) + 1;
+      if (current.current !== session) return false;
+      // The send response may include a count beyond unread messages. Only
+      // reads move the cursor. The optimistic line is reconciled by message ID.
+      if (!session.messages.some(message => message.id === result.message.id)) {
+        session.pendingMessages.set(result.message.id, result.message);
+        session.messages = appendMessages(session.messages, [result.message]);
+        setMessages(session.messages);
+      }
+      session.poller.kick();
       return true;
     } catch (cause) {
-      setSendError(cause instanceof Error ? cause.message : String(cause));
+      if (current.current === session) setSendError(cause instanceof Error ? cause.message : String(cause));
       return false;
     } finally {
-      setSending(false);
+      session.sending = false;
+      if (current.current === session) setSending(false);
     }
-  }, [code, sending]);
+  }, [active, code]);
 
-  return { room, messages, digest, loading, error, sending, sendError, send, refresh, loadDigest };
+  // The tab or code can change one render before its effects reset state.
+  // Never expose the previous room under the newly selected room's heading.
+  if (!active || viewCode !== code) {
+    return { room: null, messages: [], digest: null, loading: false, error: null, sending: false,
+      sendError: null, lastSeen: null, send, refresh, loadDigest };
+  }
+  return { room, messages, digest, loading, error, sending, sendError, lastSeen, send, refresh, loadDigest };
 }

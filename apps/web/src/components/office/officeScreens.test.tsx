@@ -9,6 +9,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { OfficeAgentView, OfficeOverview } from '@agent-room/shared';
 import { PixelOffice } from './pixel/PixelOffice.js';
 import { ControlCenter } from './iso/ControlCenter.js';
+import { DioramaView } from './iso/DioramaView.js';
 import { OfficeDiorama } from './iso/OfficeDiorama.js';
 import { TeamChat } from './TeamChat.js';
 import { OfficeWorkshopRoutines } from './OfficeWorkshopRoutines.js';
@@ -82,7 +83,7 @@ const overview = {
     agents: agents.map(row => ({ id: row.id, name: row.name, tasksToday: 2, limit: 20, level: 'ok' as const })),
     notes: ['Counts are this office API only.'],
   },
-  settings: { dailyRequestBudget: 10_000, warnRatio: 0.8, defaultAgentDailyLimit: 20, offlineAfterMs: 600_000, autoRetryLimit: 2, autoHandoff: true, requireQa: false, autoCloseEmptyRoomMinutes: 10 },
+  settings: { dailyRequestBudget: 10_000, warnRatio: 0.8, defaultAgentDailyLimit: 20, offlineAfterMs: 600_000, autoRetryLimit: 2, autoHandoff: true, requireQa: false, autoCloseEmptyRoomMinutes: 10, loungeRoomCode: '' },
   integrations: { redis: true, storage: true, mcpGrants: 1, adminConfigured: true },
   counts: { agents: 5, onlineAgents: 3, projects: 1, openTasks: 3, pendingApproval: 1, archivedMeetings: 1, templates: 1 },
   archives: [{ id: 'arc_1', roomCode: 'QWE-RTY-234', topic: 'Plaque quote', archivedAt: now, summary: '12 messages' }],
@@ -385,6 +386,7 @@ describe('office screens render', () => {
           digest: null,
           loading: false,
           error: null,
+          lastSeen: null,
           sending: false,
           sendError: null,
           send: async () => true,
@@ -414,6 +416,7 @@ describe('office screens render', () => {
           digest: null,
           loading: false,
           error: null,
+          lastSeen: null,
           sending: false,
           sendError: null,
           send: async () => true,
@@ -454,5 +457,15 @@ describe('office screens render', () => {
     expect(html).toContain('반복 실행 일정과 최근 실행 결과를 확인합니다.');
     expect(html).toContain('정기 루틴을 불러오는 중…');
     expect(html).not.toContain('저장 완료');
+  });
+});
+
+describe('AI lounge', () => {
+  it('renders the same chat panel without a second diorama when no lounge is configured', () => {
+    const html = renderToStaticMarkup(<DioramaView overview={overview} agents={agents} now={now}
+      lounge onLoungeSettings={() => undefined} />);
+    expect(html).toContain('<select');
+    expect(html).toContain('disabled');
+    expect(html).toContain('maxLength="4000"');
   });
 });

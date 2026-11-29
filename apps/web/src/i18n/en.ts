@@ -72,6 +72,14 @@ export const en: Record<MessageKey, string> = {
 
   // ── team chat ────────────────────────────────────────────────────────────
   'chat.title': 'Team chat',
+  'chat.loungeTab': 'AI chat',
+  'chat.loungeCode': 'AI chat room',
+  'chat.loungeCodeHint': 'Enter the standing room code or leave this blank.',
+  'chat.selectRoom': 'Select a room',
+  'chat.selectRoomHint': 'Select an active room or configure a default AI chat room.',
+  'chat.configure': 'Open limits and settings',
+  'chat.lastSeen': 'Last checked {time}',
+  'chat.mentions': 'Mention a participant',
   'chat.roomLabel': 'Choose a room',
   'chat.close': 'Collapse',
   'chat.tab.chat': 'Chat',

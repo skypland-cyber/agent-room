@@ -156,7 +156,7 @@ export const endRoom = (code: string) =>
  * sends it gets only what arrived since. `digest` asks for the live minutes in
  * the same answer, so the 회의록 tab is one request rather than three.
  */
-export const roomChat = (code: string, options: { since?: number; digest?: boolean } = {}) =>
+export const roomChat = (code: string, options: { since?: number; digest?: boolean; full?: boolean } = {}) =>
   request<OfficeRoomChat>('rooms.chat', { code, ...options });
 
 /** "팀에게 말하기": post a line into the room as its host. */

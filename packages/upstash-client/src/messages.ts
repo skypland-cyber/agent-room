@@ -41,6 +41,44 @@ export async function getMessageTotalCount(client: UpstashClient, code: string):
   return Number.isFinite(totalCount) ? totalCount : null;
 }
 
+// Read the count and matching transcript slice together. Negative LRANGE
+// indexes count from the tail, so the absolute cursor works after LTRIM and
+// another writer cannot shift the slice between the counter and list reads.
+const CHAT_WINDOW = [
+  "-- room-chat-window",
+  "local total = tonumber(redis.call('GET', KEYS[1]))",
+  "if not total then return {-1, 0, {}} end",
+  "local since = tonumber(ARGV[1])",
+  "local take = total - since",
+  "if take == 0 then return {total, 0, {}} end",
+  "local reset = 0",
+  "if since < 0 or take < 0 or take > tonumber(ARGV[3]) then",
+  "  take = math.min(total, tonumber(ARGV[2]))",
+  "  if since >= 0 then reset = 1 end",
+  "end",
+  "if take == 0 then return {total, reset, {}} end",
+  "return {total, reset, redis.call('LRANGE', KEYS[2], -take, -1)}",
+].join('\n');
+
+export async function readRoomChatWindow(
+  client: UpstashClient,
+  code: string,
+  since: number | undefined,
+  tail: number,
+  maxCatchup: number,
+): Promise<{ total: number; reset: boolean; messages: Message[] } | null> {
+  const cursor = typeof since === 'number' && Number.isSafeInteger(since) && since >= 0 ? since : -1;
+  const [total, reset, rows] = await client.command<[number, number, string[]]>([
+    'EVAL', CHAT_WINDOW, 2, msgCountKey(code), msgsKey(code), cursor, tail, maxCatchup,
+  ]);
+  if (total < 0) return null;
+  const messages = rows.map(line => {
+    const message = JSON.parse(line) as Message;
+    return typeof message.text === 'string' ? message : { ...message, text: '' };
+  });
+  return { total, reset: reset === 1, messages };
+}
+
 // Supplement-skip token. A supplement agent that has nothing to add MUST
 // emit this exact string (after trim) — appendMessage detects it, advances
 // the turn with status='no_addition', and does NOT append a message to the
