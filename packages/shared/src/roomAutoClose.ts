@@ -116,7 +116,7 @@ export function newAutoClosePlan(input: AutoClosePlanInput): NonNullable<Room['a
   };
 }
 
-export type AutoCloseClearReason = 'no_tasks' | 'work_reopened' | 'disabled' | 'room_ended' | 'ended_by_hand';
+export type AutoCloseClearReason = 'no_tasks' | 'work_reopened' | 'disabled' | 'room_ended' | 'ended_by_hand' | 'standing_room';
 
 /**
  * What to do about one room, given what it looks like right now.
@@ -136,7 +136,7 @@ export type AutoCloseDecision =
   | { kind: 'end'; plan: NonNullable<Room['autoClose']> };
 
 export interface AutoCloseInput {
-  room: Pick<Room, 'status' | 'autoClose'>;
+  room: Pick<Room, 'status' | 'autoClose' | 'standing'>;
   board: Pick<TaskBoard, 'tasks'> & { version?: number } | null | undefined;
   /** Messages ever appended to the room (the transcript counter, or the list length). */
   messageCount: number;
@@ -146,6 +146,9 @@ export interface AutoCloseInput {
 
 export function decideRoomAutoClose(input: AutoCloseInput): AutoCloseDecision {
   const armed = input.room.autoClose;
+  if (input.room.standing === true) {
+    return armed ? { kind: 'clear', reason: 'standing_room' } : { kind: 'none' };
+  }
   if (input.room.status !== 'active') {
     return armed ? { kind: 'clear', reason: 'ended_by_hand' } : { kind: 'none' };
   }

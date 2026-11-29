@@ -96,12 +96,28 @@ function countActivity(activity: Awaited<ReturnType<typeof readBoards>>, period:
   };
 }
 
-export async function runReportCron(store: UpstashClient, now = Date.now()) {
+export type ReportCronResult = {
+  results?: Partial<Record<ReportKind, 'saved' | 'failed'>>;
+  skipped?: string;
+};
+
+export async function runReportCron(store: UpstashClient, now = Date.now()): Promise<ReportCronResult> {
   const config = notionConfig();
   if (!config.configured || config.syncMode !== 'full') return { skipped: 'not_configured' };
   // The route is limited to 60s. Keep the lock longer to fence overlapping deliveries.
   const acquired = await store.command<string | null>(['SET', LOCK_KEY, '1', 'NX', 'EX', 120]);
   if (acquired !== 'OK') return { skipped: 'in_progress' };
+  try {
+    return await runReportCronLocked(store, config, now);
+  } finally {
+    // Hand the fence back as soon as this delivery is done. The EX stays only as
+    // a backstop for a process that dies mid-run; leaving it held would block a
+    // retry for two minutes after any quick failure.
+    await store.command(['DEL', LOCK_KEY]).catch(() => undefined);
+  }
+}
+
+async function runReportCronLocked(store: UpstashClient, config: ReturnType<typeof notionConfig>, now: number) {
   const status = await latestReports(store);
   const periods = reportPeriods(now);
   const due = KINDS.filter(kind => status[kind]?.lastSuccess?.key !== periods[kind].key);

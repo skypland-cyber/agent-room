@@ -53,6 +53,18 @@ describe('which boards are finished', () => {
 });
 
 describe('the plan', () => {
+  it('never arms or closes a standing room even when all cards are done', () => {
+    const input = { board: board('done'), messageCount: 12, now: NOW, graceMinutes: GRACE };
+    expect(decideRoomAutoClose({ ...input, room: { status: 'active', standing: true } }))
+      .toEqual({ kind: 'none' });
+    const expired = plan(NOW - 11 * 60_000, NOW - 60_000, { messageCount: 12 });
+    expect(decideRoomAutoClose({
+      ...input, room: { status: 'active', standing: true, autoClose: expired },
+    })).toEqual({ kind: 'clear', reason: 'standing_room' });
+    expect(decideRoomAutoClose({ ...input, room: { status: 'active', autoClose: expired } }))
+      .toEqual({ kind: 'end', plan: expired });
+  });
+
   it('arms ten minutes out when every card is done', () => {
     const decision = decideRoomAutoClose({
       room: { status: 'active' }, board: board('done', 'done'), messageCount: 12, now: NOW, graceMinutes: GRACE,

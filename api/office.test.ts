@@ -659,3 +659,29 @@ describe('office lounge incremental chat', () => {
     expect((await call('rooms.chat', { code, since: 2 }, cookie)).statusCode).toBe(404);
   });
 });
+
+describe('standing rooms', () => {
+  it('requires office authentication and removes an armed deadline', async () => {
+    const { createRoom, getRoom, listArmedAutoCloseRooms, writeRoomAutoClose } = await import('@agent-room/upstash-client');
+    const { createRemoteRoomClient } = await import('./_mcpRoomClient.js');
+    const { syncRoomAutoClose } = await import('./_office.js');
+    const { store } = createRemoteRoomClient(undefined);
+    const code = 'ABC-DEF-GHJ';
+    const created = await createRoom(store, { code, createdBy: 'Owner', topic: 'Standing room test' });
+    const now = Date.now();
+    await writeRoomAutoClose(store, code, {
+      armedAt: now - 11 * 60_000, dueAt: now - 60_000, graceMinutes: 10, taskCount: 1, messageCount: 0,
+    });
+
+    expect((await call('rooms.setStanding', { code })).statusCode).toBe(401);
+    const cookie = await signIn();
+    const result = await call('rooms.setStanding', { code }, cookie);
+    expect(result.statusCode).toBe(200);
+    expect(result.jsonBody).toEqual({ code, standing: true });
+    expect(await listArmedAutoCloseRooms(store)).not.toContain(code);
+    expect((await syncRoomAutoClose(store, code, { now })).state).toBe('none');
+    const current = await getRoom(store, code);
+    expect(current).toMatchObject({ standing: true, status: 'active', createdAt: created.createdAt });
+    expect(current.autoClose).toBeUndefined();
+  });
+});
