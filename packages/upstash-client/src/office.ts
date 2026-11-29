@@ -158,12 +158,33 @@ export interface AgentHeartbeat {
 /**
  * How long a silence has to be before a new heartbeat is a *reconnection*.
  *
- * Stamps are throttled to one per 30 seconds and a listen window can be a
- * minute long, so ordinary polling produces gaps of that size. Ninety seconds
- * is past every normal cadence and still short enough that a client that was
- * killed and restarted is recognised as coming back.
+ * A stamp is throttled (see HEARTBEAT_THROTTLE_MS) and a listen window can run
+ * for four minutes, so ordinary polling produces gaps of that size. Six minutes
+ * is past every normal cadence — including a full hold plus a model turn — and
+ * still short enough that a client that was killed and restarted is recognised
+ * as coming back rather than as never having left.
  */
-export const LINK_GAP_MS = 90_000;
+export const LINK_GAP_MS = 6 * 60_000;
+
+/**
+ * How long one heartbeat stamp is trusted before the next listen writes again.
+ *
+ * This is what keeps a listening loop from being one office write per poll. The
+ * dashboard's own "connected" threshold is minutes (OFFICE_HEARTBEAT_STALE_MS is
+ * ten), so a two-minute stamp is fresher than anything that reads it needs — and
+ * it halves the write path, which is three to four commands each (name index,
+ * roster entry, the stamp itself).
+ */
+export const HEARTBEAT_THROTTLE_MS = 120_000;
+
+/**
+ * How often the stamp is mirrored onto the roster entry (`agent.lastHeartbeatAt`).
+ *
+ * The dashboard reads the heartbeat key first and only falls back to the roster
+ * copy, so mirroring on every stamp was paying for a read + compare-and-set that
+ * nothing depended on. Five minutes keeps the fallback usable.
+ */
+export const ROSTER_MIRROR_MS = 5 * 60_000;
 
 export async function listAgents(client: UpstashClient): Promise<OfficeAgent[]> {
   const agents = await readCollection<OfficeAgent>(client, AGENTS, agentKey);
@@ -297,7 +318,7 @@ export async function recordAgentHeartbeat(
 ): Promise<{ recorded: boolean; agentId?: string; reconnected?: boolean; gapMs?: number }> {
   const name = input.name?.trim();
   if (!name) return { recorded: false };
-  const throttle = input.throttleMs ?? 30_000;
+  const throttle = input.throttleMs ?? HEARTBEAT_THROTTLE_MS;
   const previous = await readHeartbeat(client, name);
   // The common case is a listen loop inside the window: answer from the one
   // read we already did instead of also looking the agent up.
@@ -350,14 +371,15 @@ export async function recordAgentHeartbeat(
     : [name];
   await client.pipeline(stampNames.map(stampName => ['SET', heartbeatKey(stampName), JSON.stringify(stamp)]));
   if (agent) {
-    // Mirror the stamp onto the roster entry at heartbeat cadence, not on every
-    // poll, so the dashboard's copy stays useful without a write per listen.
-    if (!agent.lastHeartbeatAt || input.at - agent.lastHeartbeatAt > throttle) {
+    // Mirror the stamp onto the roster entry on a slower clock than the stamp
+    // itself, so the dashboard's fallback copy stays useful without a read and
+    // a compare-and-set per heartbeat.
+    if (!agent.lastHeartbeatAt || input.at - agent.lastHeartbeatAt > ROSTER_MIRROR_MS) {
       await casJson(client, agentKey(agent.id), current => {
         if (!current) return null;
         try {
           const parsed = JSON.parse(current) as OfficeAgent;
-          if (parsed.lastHeartbeatAt && input.at - parsed.lastHeartbeatAt <= throttle) return current;
+          if (parsed.lastHeartbeatAt && input.at - parsed.lastHeartbeatAt <= ROSTER_MIRROR_MS) return current;
           return JSON.stringify({
             ...parsed,
             lastHeartbeatAt: input.at,

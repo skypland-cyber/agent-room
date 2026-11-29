@@ -264,20 +264,27 @@ describe('appendMessage — sequential status heartbeat', () => {
 describe('listMessages', () => {
   beforeEach(() => vi.restoreAllMocks());
 
-  // Helper: mock the GET-count + LLEN pipeline that listMessages issues first,
-  // then the LRANGE that follows.
+  // Helper: answer the three commands listMessages may issue — the counter GET,
+  // the LLEN that follows it, and the LRANGE — from one table, so a test can
+  // assert both the result and which commands were actually sent.
   function mockListMessagesFlow(opts: {
     countRaw: string | number | null;
     listLen: number;
     rangeResult: string[];
   }) {
-    return vi.fn()
-      .mockResolvedValueOnce(mockResp([
-        { result: opts.countRaw },
-        { result: opts.listLen },
-      ]))
-      .mockResolvedValueOnce(mockResp({ result: opts.rangeResult }));
+    return vi.fn().mockImplementation((_url: string, init: { body?: string }) => {
+      const cmd = JSON.parse(String(init?.body ?? '[]')) as Array<string | number>;
+      const op = String(cmd[0]).toUpperCase();
+      if (op === 'GET') return Promise.resolve(mockResp({ result: opts.countRaw }));
+      if (op === 'LLEN') return Promise.resolve(mockResp({ result: opts.listLen }));
+      if (op === 'LRANGE') return Promise.resolve(mockResp({ result: opts.rangeResult }));
+      return Promise.resolve(mockResp({ result: null }));
+    });
   }
+
+  /** The last command body the client sent (the read this test is about). */
+  const lastCmd = (fetchMock: { mock: { calls: unknown[][] } }) =>
+    JSON.parse((fetchMock.mock.calls[fetchMock.mock.calls.length - 1]![1] as { body: string }).body);
 
   it('uses GET-count + LLEN to compute LRANGE start, then parses the range', async () => {
     const msg1: Message = { id: 1, type: 'msg', name: 'A', initials: 'AA', color: '#111', role: '', text: 'hi', client: 'web', time: 1 };
@@ -296,17 +303,17 @@ describe('listMessages', () => {
     expect(got).toEqual([msg1, msg2]);
 
     // Sanity: the LRANGE call we issued used start=5, end=-1.
-    const [, rangeInit] = fetchMock.mock.calls[1]!;
-    expect(JSON.parse((rangeInit as any).body)).toEqual(['LRANGE', 'room-msgs:ABC-DEF-GHJ', 5, -1]);
+    expect(lastCmd(fetchMock)).toEqual(['LRANGE', 'room-msgs:ABC-DEF-GHJ', 5, -1]);
   });
 
   it('returns [] when the list is empty (skips LRANGE entirely)', async () => {
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce(mockResp([{ result: null }, { result: 0 }]));
+    const fetchMock = mockListMessagesFlow({ countRaw: null, listLen: 0, rangeResult: [] });
     vi.stubGlobal('fetch', fetchMock);
     const client = createClient(ENV);
     expect(await listMessages(client, 'ABC-DEF-GHJ', 0)).toEqual([]);
-    expect(fetchMock).toHaveBeenCalledTimes(1); // metadata only, no LRANGE
+    // No counter and an empty list: GET, LLEN, and nothing else.
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(lastCmd(fetchMock)[0]).toBe('LLEN');
   });
 
   it('heals a stored message with no text (crashed every web viewer of the room)', async () => {
@@ -340,8 +347,7 @@ describe('listMessages', () => {
     const client = createClient(ENV);
     await listMessages(client, 'XYZ-123-ABC', 42);
 
-    const [, rangeInit] = fetchMock.mock.calls[1]!;
-    expect(JSON.parse((rangeInit as any).body)).toEqual(['LRANGE', 'room-msgs:XYZ-123-ABC', 42, -1]);
+    expect(lastCmd(fetchMock)).toEqual(['LRANGE', 'room-msgs:XYZ-123-ABC', 42, -1]);
   });
 
   // Regression test for the LTRIM cursor-drift bug. Before the fix:
@@ -369,8 +375,7 @@ describe('listMessages', () => {
 
     expect(got).toEqual([newMsg1, newMsg2]); // would have been [newMsg2] under the old code
 
-    const [, rangeInit] = fetchMock.mock.calls[1]!;
-    expect(JSON.parse((rangeInit as any).body)).toEqual(['LRANGE', 'room-msgs:ABC-DEF-GHJ', 498, -1]);
+    expect(lastCmd(fetchMock)).toEqual(['LRANGE', 'room-msgs:ABC-DEF-GHJ', 498, -1]);
   });
 
   it('cursor far behind LTRIM horizon: clamps start to 0 and hands back surviving prefix', async () => {
@@ -387,17 +392,17 @@ describe('listMessages', () => {
     const client = createClient(ENV);
     await listMessages(client, 'ABC-DEF-GHJ', 50);
 
-    const [, rangeInit] = fetchMock.mock.calls[1]!;
-    expect(JSON.parse((rangeInit as any).body)).toEqual(['LRANGE', 'room-msgs:ABC-DEF-GHJ', 0, -1]);
+    expect(lastCmd(fetchMock)).toEqual(['LRANGE', 'room-msgs:ABC-DEF-GHJ', 0, -1]);
   });
 
-  it('cursor at or past totalCount: skips LRANGE and returns []', async () => {
-    // start = 700 - (700 - 500) = 500; listLen = 500 → start >= listLen → [].
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce(mockResp([{ result: '700' }, { result: 500 }]));
+  it('cursor at or past totalCount: one GET, no length and no range', async () => {
+    // total = 700, cursor = 700 → nothing unread. This is the quiet poll, the
+    // one every held room_listen runs, so it must cost exactly one command.
+    const fetchMock = mockListMessagesFlow({ countRaw: '700', listLen: 500, rangeResult: [] });
     vi.stubGlobal('fetch', fetchMock);
     const client = createClient(ENV);
     expect(await listMessages(client, 'ABC-DEF-GHJ', 700)).toEqual([]);
-    expect(fetchMock).toHaveBeenCalledTimes(1); // no LRANGE issued
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(lastCmd(fetchMock)).toEqual(['GET', 'room-msg-count:ABC-DEF-GHJ']);
   });
 });

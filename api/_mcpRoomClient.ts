@@ -1,7 +1,7 @@
 import { invalidateOfficeOverview, syncRoomAutoClose } from './_office.js';
 import { findSeat } from './_roomAccess.js';
 import { generateCode } from '@agent-room/shared';
-import type { Message, Participant, Room, RoomReport } from '@agent-room/shared';
+import type { Message, Participant, Room, RoomReport, TaskBoard } from '@agent-room/shared';
 import {
   createClient,
   createRoom as storeCreateRoom,
@@ -16,7 +16,6 @@ import {
   reactivateRoom as storeReactivateRoom,
   removeParticipant as storeRemoveParticipant,
   setListenUntil as storeSetListenUntil,
-  updatePresence,
   verifyHostKey,
   HostNameTakenError,
   MutedError,
@@ -133,20 +132,27 @@ async function isProvenHost(store: UpstashClient, code: string, hostKey: unknown
  * messages, then fan each one out to the target's webhooks.
  * Never fatal: an unpublished intent stays on the board and is retried.
  */
-export async function publishBoardNotifications(store: UpstashClient, code: string): Promise<void> {
+export async function publishBoardNotifications(store: UpstashClient, code: string, snapshot?: TaskBoard | null): Promise<void> {
   try {
     await publishTaskNotifications(store, code, async (message, room) => {
       const cursor = await storeListMessages(store, code, 0).then(m => m.length).catch(() => null);
       await dispatchRoomWebhooks(store, room, message, cursor);
-    });
+    }, snapshot ?? undefined);
   } catch { /* the board keeps the intent */ }
 }
 
 /** Board read that also repairs review assignment and publishes due notices. */
 async function readBoard(store: UpstashClient, code: string) {
-  try { await reconcileTaskReviews(store, code); } catch { /* read-only fallback below */ }
-  await publishBoardNotifications(store, code);
-  return getTaskBoard(store, code);
+  // One board read feeds all three readers: the review reconcile (which may
+  // rewrite it), the notification publisher (which takes a snapshot) and the
+  // caller. The key used to be read once per reader on every listen that
+  // returned messages — the hottest board path there is.
+  const snapshot = await getTaskBoard(store, code);
+  if (!snapshot) return null;
+  let board = snapshot;
+  try { board = (await reconcileTaskReviews(store, code, snapshot)) ?? snapshot; } catch { /* read-only fallback */ }
+  await publishBoardNotifications(store, code, board);
+  return board;
 }
 
 /**
@@ -550,10 +556,11 @@ export async function setListenUntil(
   name: string,
   until: number,
 ): Promise<void> {
-  await guarded(async () => {
-    await storeSetListenUntil(client.store, code, name, until);
-    await updatePresence(client.store, code, name, Date.now());
-  });
+  // One write, not two: setListenUntil already stamps `lastSeenAt` in the same
+  // read-modify-write, and it used to be followed by updatePresence — a second
+  // full room read + write for the same field. Every listen pays this twice
+  // (stamp and release), so dropping the duplicate halves the lease's cost.
+  await guarded(() => storeSetListenUntil(client.store, code, name, until));
 }
 
 export async function removeParticipant(

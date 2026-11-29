@@ -31,6 +31,7 @@ import {
   readHeartbeat,
   readUsage,
   recordAgentHeartbeat,
+  HEARTBEAT_THROTTLE_MS,
   registerOfficeRoom,
   listOfficeRooms,
   saveOfficeSettings,
@@ -86,10 +87,14 @@ describe('AI staff', () => {
     const roster = (await listAgents(client))[0]!;
     expect(roster.lastHeartbeatAt).toBe(now);
     expect(roster.lastHeartbeatRoom).toBe('AAA-111-222');
-    const later = await recordAgentHeartbeat(client, { name: 'Qwen', roomCode: 'BBB-111-222', at: now + 31_000 });
+    // The window is the stamp's own throttle, so the next write is one throttle
+    // later — not one poll later.
+    const later = await recordAgentHeartbeat(client, {
+      name: 'Qwen', roomCode: 'BBB-111-222', at: now + HEARTBEAT_THROTTLE_MS + 1_000,
+    });
     expect(later.recorded).toBe(true);
     expect((await listHeartbeats(client, ['qwen'])).qwen?.roomCode).toBe('BBB-111-222');
-    expect((await readHeartbeat(client, 'Qwen'))?.at).toBe(now + 31_000);
+    expect((await readHeartbeat(client, 'Qwen'))?.at).toBe(now + HEARTBEAT_THROTTLE_MS + 1_000);
   });
 
   it('records who is driving the seat, defaulting to an outside client', async () => {
