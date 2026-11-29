@@ -16,6 +16,7 @@ import type {
   OfficeArchiveFile,
   OfficeAuditEntry,
   OfficeConnectionMode,
+  OfficeDailyCheck,
   OfficeGuideline,
   OfficeMemoryEntry,
   OfficeProject,
@@ -28,14 +29,22 @@ import {
   OFFICE_DEFAULT_SETTINGS,
   OFFICE_MAX_GUIDELINES,
   OFFICE_MAX_MEMORY_ENTRIES,
+  DAILY_CHECK_VERSION,
+  DailyCheckCorruptError,
+  DailyCheckStaleError,
+  applyDailyCheckPatch,
   archiveMatches,
   buildMinutes,
+  dailyCheckView,
+  normalizeDailyCheck,
   normalizeOfficeSettings,
   newOfficeId,
   officeBaseName,
+  seedDailyCheck,
 } from '@agent-room/shared';
 import type { Message, Room, Task, TaskBoard } from '@agent-room/shared';
 import type { UpstashClient } from './client.js';
+import { ConcurrencyError } from './errors.js';
 import { backupChecksum, OFFICE_BACKUP_FORMAT, OFFICE_BACKUP_VERSION, OfficeBackupError, validateOfficeBackup, type OfficeBackup } from './officeBackup.js';
 
 const PREFIX = 'office:v1';
@@ -47,6 +56,10 @@ const TEMPLATES = key('templates');
 const ARCHIVES = key('archives');
 const AUDIT = key('audit');
 const SETTINGS = key('settings');
+// One key for the whole daily check: rows are read, patched and written as one
+// document, because the tab shows them together and a per-row key would cost a
+// read per row on the free tier.
+const DAILY_CHECK = key('dailycheck');
 const agentKey = (id: string) => key('agent', id);
 const agentNameKey = (name: string) => key('agentname', name.trim().toLowerCase());
 const projectKey = (id: string) => key('project', id);
@@ -1255,4 +1268,94 @@ export async function importOffice(
     if (agent) await client.command(['SET', agentNameKey(agent.name), agent.id]);
   }
   return result;
+}
+
+// ─── Daily check ──────────────────────────────────────────────────────────
+
+/**
+ * The daily check as today reads it: one GET.
+ *
+ * A missing key answers the seed instead of writing it. The tab is opened by a
+ * person who may never save anything, and a read that creates a document would
+ * spend two commands of the free tier's day to store a copy of the defaults.
+ */
+export async function getDailyCheck(client: UpstashClient, now = Date.now()): Promise<OfficeDailyCheck> {
+  const stored = await readJson<Partial<OfficeDailyCheck>>(client, DAILY_CHECK);
+  return dailyCheckView(stored ? normalizeDailyCheck(stored, now) : seedDailyCheck(now), now);
+}
+
+export interface DailyCheckChange {
+  /** Replacement rows. The dashboard sends the whole list only when it edits it. */
+  items?: unknown;
+  /**
+   * Required with `items`: the `updatedAt` of the document the caller last read.
+   * A replace is the one write that can erase somebody else's row, so it only
+   * goes through against the version it was built from.
+   */
+  expectedRevision?: number;
+  /** One row's change: `{ id, status?, note?, detail?, title?, when?, dueAt? }`. */
+  patch?: Record<string, unknown>;
+  /** The free line at the top; an empty string clears it. */
+  memo?: string;
+  actor?: string;
+}
+
+/**
+ * Write the daily check. Read-modify-write under the office's compare-and-set,
+ * so the boss clicking a box and the assistant syncing a run cannot overwrite
+ * each other's row; a lost race is retried inside `casJson`.
+ */
+export async function saveDailyCheck(
+  client: UpstashClient,
+  change: DailyCheckChange,
+  now = Date.now(),
+): Promise<OfficeDailyCheck> {
+  const actor = (change.actor ?? 'owner').trim().slice(0, 40) || 'owner';
+  let saved: OfficeDailyCheck | null = null;
+  const ok = await casJson(client, DAILY_CHECK, current => {
+    let base: OfficeDailyCheck;
+    if (current) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(current);
+      } catch {
+        throw new DailyCheckCorruptError();
+      }
+      // A value that parses but is not a document (an array, null, an object with
+      // no `items`) is just as unreadable, and a save on top of it would replace
+      // whatever was there with an empty list.
+      const shape = parsed as { items?: unknown } | null;
+      if (!shape || typeof shape !== 'object' || Array.isArray(shape) || !Array.isArray(shape.items)) {
+        throw new DailyCheckCorruptError();
+      }
+      base = dailyCheckView(normalizeDailyCheck(shape, now), now);
+    } else {
+      base = seedDailyCheck(now);
+    }
+    let next = base;
+    if (Array.isArray(change.items)) {
+      // The caller must have built this list from the revision that is still
+      // there — including the seed, whose revision is 0. A stored document that
+      // was deleted and re-seeded must not be restored by an old client holding
+      // a revision from before. The revision is a counter rather than a
+      // timestamp: two saves can share a millisecond.
+      if (change.expectedRevision !== base.revision) {
+        throw new DailyCheckStaleError(base.revision);
+      }
+      next = normalizeDailyCheck({ items: change.items, memo: base.memo, updatedBy: actor }, now, { strict: true });
+    }
+    if (change.patch && typeof change.patch === 'object') {
+      next = applyDailyCheckPatch(next, change.patch, actor, now);
+    }
+    if (change.memo !== undefined) {
+      const memo = change.memo.trim().slice(0, 1000);
+      next = { ...next, ...(memo ? { memo } : {}) };
+      if (!memo) delete next.memo;
+    }
+    next = { ...next, version: DAILY_CHECK_VERSION, revision: base.revision + 1, updatedAt: now, updatedBy: actor };
+    saved = next;
+    return JSON.stringify(next);
+  });
+  if (!ok || !saved) throw new ConcurrencyError();
+  return saved;
 }

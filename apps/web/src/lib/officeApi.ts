@@ -9,6 +9,7 @@ import type {
   OfficeArchive,
   OfficeAuditEntry,
   OfficeChatMessage,
+  OfficeDailyCheck,
   OfficeOverview,
   OfficeProject,
   OfficeRoomChat,
@@ -233,6 +234,18 @@ export const applyTemplate = (id: string) =>
 
 export const saveSettings = (settings: Partial<OfficeSettings>) =>
   request<{ settings: OfficeSettings }>('settings.save', { settings }).then(payload => payload.settings);
+
+/**
+ * The daily check — one key, read once when its tab opens.
+ *
+ * `change.patch` is one row (`{ id, status?, note?, detail? }`), which is what a
+ * click sends; `change.items` replaces the list, which is only useful to an
+ * assistant that wants to re-seed it.
+ */
+export const getDailyCheck = () =>
+  request<{ dailyCheck: OfficeDailyCheck }>('dailyCheck.get').then(payload => payload.dailyCheck);
+export const saveDailyCheck = (change: { items?: unknown; expectedRevision?: number; patch?: Record<string, unknown>; memo?: string; actor?: string }) =>
+  request<{ dailyCheck: OfficeDailyCheck }>('dailyCheck.save', change).then(payload => payload.dailyCheck);
 
 export const getUsage = () =>
   request<{
