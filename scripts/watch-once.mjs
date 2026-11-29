@@ -11,12 +11,12 @@ import { tmpdir } from 'node:os';
 
 const upUrl = process.env.UPSTASH_REDIS_REST_URL;
 const tok = process.env.UPSTASH_REDIS_REST_TOKEN;
-const CODE = process.env.CODE || '265-CE6-BZN';
+const CODE = process.env.CODE;
 const CURSOR_FILE = join(tmpdir(), 'room-cursor.txt');
 const POLL_MS = 2000;
 const MAX_POLLS = 15; // ~30 seconds max
 
-if (!upUrl || !tok) { console.error('missing env'); process.exit(1); }
+if (!upUrl || !tok || !CODE) { console.error('missing required environment variable'); process.exit(1); }
 
 let cursor = existsSync(CURSOR_FILE) ? parseInt(readFileSync(CURSOR_FILE, 'utf8').trim(), 10) || 0 : 0;
 const startCursor = cursor;

@@ -113,7 +113,7 @@ export const AGENT_ROOM_CODEX_WAIT =
  *     model was never woken to judge whether it had something to add, so it
  *     could not have contributed even when it should.
  *
- * Then, with all of that in place, it still bounced the work back. FQ5-H8E-CXN,
+ * Then, with all of that in place, it still bounced the work back. ABC-DEF-GHN,
  * 2026-09-08, a fresh session on the deployed fix: it held the room for 221s and
  * answered all three un-@'d messages, so the wake was right. Asked "do it" —
  * pointing at a four-step plan it had written itself two minutes earlier, step

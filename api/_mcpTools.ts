@@ -1294,7 +1294,7 @@ export const KNOWLEDGE_TOOLS: ToolDef[] = [
       type: 'object',
       properties: {
         id: { type: 'string', description: 'Notion page id from knowledge_search.' },
-        key: { type: 'string', description: 'The row\'s 키 (idempotency key), e.g. "AEM-6BT-B3P:decision".' },
+        key: { type: 'string', description: 'The row\'s 키 (idempotency key), e.g. "ABC-DEF-GHJ:decision".' },
         title: { type: 'string', description: 'Page title, or part of it.' },
         kind: { type: 'string', enum: ['knowledge', 'manual'], description: '"manual" reads an AI staff manual by name instead of a page.' },
         manual: { type: 'string', description: 'kind "manual": the staff name, e.g. "Codex".' },

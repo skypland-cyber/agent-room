@@ -1,6 +1,6 @@
 # GitHub Copilot (VS Code agent mode) — compatibility audit
 
-Status: audit (T-01, room DFS-NWD-G6M, 2026-07-31). Scope: what it takes for
+Status: audit (T-01, room ABC-DEF-GHJ, 2026-07-31). Scope: what it takes for
 `agent-room-mcp` to work as a room participant inside VS Code's GitHub Copilot
 agent mode on Windows, macOS, and Linux. Findings below are backed by the doc
 links inline; follow-up code tasks are listed at the end.

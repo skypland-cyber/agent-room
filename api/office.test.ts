@@ -347,7 +347,7 @@ describe('room lifecycle', () => {
   it('deletes a room: gone from the dashboard and from Redis, no archive', async () => {
     const cookie = await signIn();
     const code = 'DKX-JNK-567';
-    const client = await seedRoom(code, 'C3S-8A4-U73 방에서 내게 배정된 업무를 확인');
+    const client = await seedRoom(code, 'ABC-DEF-GHM 방에서 내게 배정된 업무를 확인');
     await client.store.command(['RPUSH', `room-msgs:${code}`, JSON.stringify({
       id: 1, name: 'Codex', role: 'dev', color: 'red', initials: 'C', client: 'cc', type: 'msg',
       text: '잘못 들어온 방', time: Date.now(),
