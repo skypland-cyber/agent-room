@@ -151,6 +151,33 @@ Without this, a working agent was drawn offline with an empty desk, and the
   A room whose cards are **all done** closes itself: see
   [When the work is done, the room is done](#when-the-work-is-done-the-room-is-done).
 
+### Daily check
+
+One screen for the two lists that are not work: **what is supposed to run every
+day**, and **what is due on a date**.
+
+- **Routines** — the assistant's standing schedule (morning brief, 07:00 news,
+  11:00/16:00 meetings, 21:00 sales and review scan, 21:20 blog card, the
+  five-minute standby, the free-tier and SNS checks), as a seeded list. Each row
+  carries when it runs, a status (`pending` / `running` / `done` / `attention` /
+  `skipped`), the result as a note, and who recorded it. **A routine belongs to a
+  day**: a row whose status was set yesterday reads as `pending` again this
+  morning, with no note — the reset happens on read, never as a write, so the tab
+  stays one `GET`.
+- **Deadlines** — the one-off things (a claim deadline, a premium, a trip still
+  to be checked) with a due date and a `D-{n}` / `오늘` / `{n}일 지남` badge. They
+  do not reset; they stay open until somebody closes them, and one that passed
+  its day counts as overdue until then.
+- **Office right now** — staff online, open work, approvals waiting and open
+  rooms, plus today's request budget, all read from the `overview` this page has
+  already loaded. The tab adds **one** request of its own.
+
+The boss can correct any row by hand (status, note) or leave today's line in the
+memo; the assistant syncs what a run actually found through the same action. A
+row is written one at a time — `dailyCheck.save { patch: { id, status, note } }`
+— so a click in the dashboard and a sync from a scheduled run cannot overwrite
+each other.
+
 ### AI staff
 
 Name (must match the name the agent uses in a room), role, tags, daily task
@@ -259,6 +286,7 @@ One function, `POST /api/office` with `{ "action": … }`. `GET
 | `audit.list` | session | `filter: { action, actor, target, roomCode, from, to, limit }`. |
 | `templates.list` / `.save` / `.delete` / `.apply` | session | Recurring work. |
 | `settings.get` / `settings.save` | session | Office rules. |
+| `dailyCheck.get` / `dailyCheck.save` | session | The daily check: `save` takes `items` (replace), `patch` (one row: `id`, `status`, `note`, `detail`) or `memo`. |
 | `usage.get` | session | Today's counters and per-agent load. |
 | `backup.export` / `backup.restore` | session | JSON file in and out. |
 
@@ -307,6 +335,7 @@ the rooms):
 | `office:v1:archives`, `archive:{id}`, `archive-room:{code}` | set / JSON | permanent minutes (one per room) |
 | `office:v1:audit` | list | newest 1,000 audit entries |
 | `office:v1:settings` | JSON | office rules |
+| `office:v1:dailycheck` | JSON | the daily check: routine rows, deadlines, memo |
 | `office:v1:usage:{day}:{requests\|writes}` | counter | today's API use (3-day TTL) |
 | `office:v1:usage-agent:{day}:{agentId}` | counter | tasks handed to an agent today |
 | `office:v1:rooms`, `room:{code}` | set / JSON | rooms the office opened |
@@ -328,6 +357,10 @@ documents plus up to 24 rooms (two commands each), so a visible tab costs about
 3,720 commands over an eight-hour day instead of 29,760. The header gauge and
 the Limits tab show the same count climbing instead of letting the deployment
 fail quietly. Raise `dailyRequestBudget` if the plan allows more.
+
+The Daily check tab is deliberately outside that poll: it reads
+`office:v1:dailycheck` **once when it opens** (and when the boss presses
+refresh), because the list changes twice a day and not twice a minute.
 
 ---
 

@@ -21,6 +21,7 @@ import {
   archiveMatches,
   archiveSnippet,
   buildRoomDigest,
+  dailyCheckCounts,
   filterAudit,
   kstDay,
   normalizeAgentInput,
@@ -83,6 +84,7 @@ const WRITE_ACTIONS = new Set([
   'rooms.end', 'rooms.delete', 'rooms.handoff', 'rooms.say',
   'templates.save', 'templates.delete', 'templates.apply',
   'settings.save',
+  'dailyCheck.save',
   'backup.restore',
 ]);
 
@@ -996,6 +998,55 @@ async function handleUsage(store: ReturnType<typeof officeStore>, res: VercelRes
   });
 }
 
+/**
+ * The daily check: what runs every day, and what is due soon.
+ *
+ * `get` reads one Redis key (plus the usage counter) — the tab asks once when it
+ * opens and never polls this, so the cheapest possible read is the right one.
+ * `save` accepts either the whole row list (`items`) or one row's change
+ * (`patch`), because the two callers differ: the dashboard toggles a box, the
+ * assistant syncs the result of a run it just finished.
+ */
+async function handleDailyCheck(
+  store: ReturnType<typeof officeStore>,
+  action: string,
+  body: Record<string, unknown>,
+  res: VercelResponse,
+): Promise<void> {
+  if (action === 'dailyCheck.get') {
+    send(res, 200, { dailyCheck: await office.getDailyCheck(store) });
+    return;
+  }
+  if (action !== 'dailyCheck.save') {
+    throw new OfficeApiError(`Unknown dailyCheck action ${action}.`, 400, 'bad_request');
+  }
+  const hasItems = Array.isArray(body.items);
+  const hasPatch = body.patch !== undefined && body.patch !== null;
+  const hasMemo = body.memo !== undefined;
+  if (!hasItems && !hasPatch && !hasMemo) {
+    throw new OfficeInputError('Send `items`, `patch` or `memo` to change the daily check.', 'items');
+  }
+  if (hasPatch && (typeof body.patch !== 'object' || Array.isArray(body.patch))) {
+    throw new OfficeInputError('`patch` must be one row object.', 'patch');
+  }
+  if (hasMemo && typeof body.memo !== 'string') {
+    throw new OfficeInputError('`memo` must be text.', 'memo');
+  }
+  const actor = str(body.actor, 40) || 'owner';
+  const dailyCheck = await office.saveDailyCheck(store, {
+    ...(hasItems ? { items: body.items } : {}),
+    ...(hasPatch ? { patch: body.patch as Record<string, unknown> } : {}),
+    ...(hasMemo ? { memo: body.memo as string } : {}),
+    actor,
+  }, Date.now());
+  const counts = dailyCheckCounts(dailyCheck, Date.now());
+  await audit(store, OWNER, 'dailycheck.save', {
+    detail: `${actor}: ${counts.daily.done}/${counts.daily.total} daily, ${counts.oneoff.open} open deadline(s)`,
+  });
+  send(res, 200, { dailyCheck });
+  return;
+}
+
 // ─── Entry point ──────────────────────────────────────────────────────────
 
 /**
@@ -1109,6 +1160,7 @@ async function routeOffice(
   }
   if (action === 'settings.defaults') { send(res, 200, { settings: normalizeOfficeSettings({}) }); return; }
   if (action === 'usage.get') { await handleUsage(store, res); return; }
+  if (action.startsWith('dailyCheck.')) { await handleDailyCheck(store, action, body, res); return; }
   if (action.startsWith('agents.')) { await handleAgents(store, action, body, res); return; }
   if (action.startsWith('projects.')) { await handleProjects(store, action, body, res); return; }
   if (action.startsWith('tasks.')) { await handleTasks(store, action, body, res); return; }
