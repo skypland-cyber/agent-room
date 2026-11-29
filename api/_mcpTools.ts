@@ -1,6 +1,6 @@
 import { isValidCode } from '@agent-room/shared';
 import { siteUrl } from './_siteUrl.js';
-import { OfficeApiError, assertAgentCapacity, noteAgentTask, officeSeatName, sweepAutoCloseRooms } from './_office.js';
+import { OfficeApiError, assertAgentCapacity, noteAgentTask, officeSeatName, roomSummaries, sweepAutoCloseRooms } from './_office.js';
 import { assertHostFor } from './_mcpRoomClient.js';
 import { findSeat, withinRateLimit, type McpGrant } from './_roomAccess.js';
 import { NotionError, createNotionClient, notionConfig } from './_notion/client.js';
@@ -17,7 +17,7 @@ import {
 // Tool surface for the hosted MCP endpoint (`/api/mcp`).
 //
 // Design goals, in order:
-//   1. Small surface — hosted `/mcp` defaults to `full` (12 tools); `?profile=core`
+//   1. Small surface — hosted `/mcp` defaults to `full` (13 tools); `?profile=core`
 //      is the 7-tool guest opt-in. Families
 //      that used to be one-tool-per-verb (task board, webhooks, host
 //      controls) are single tools with an `action` enum, GitHub-MCP style.
@@ -54,7 +54,7 @@ import {
   linkRecoverySentence,
 } from '@agent-room/shared';
 import type { ClientKind, LinkRecoveryNote, Message, OfficeConnectionMode, Participant, Room, TaskBoard, Task, TaskInbox } from '@agent-room/shared';
-import { appendAuditSafe, auditEntry, buildRoomRetro, findAgentForRoomName, isConfiguredModerator, recordAgentHeartbeat } from '@agent-room/upstash-client';
+import { appendAuditSafe, auditEntry, buildRoomRetro, findAgentForRoomName, isConfiguredModerator, recordAgentHeartbeat, registerOfficeRoom } from '@agent-room/upstash-client';
 import type { TaskBoard as RetroBoard } from '@agent-room/shared';
 import {
   appendMessage,
@@ -1100,6 +1100,18 @@ export const FULL_TOOLS: ToolDef[] = [
     },
   },
   {
+    name: 'office_rooms',
+    description:
+      'Read the office floor: every room (= one project or work stream) with its code, topic, status, participant and agent counts, open/done/pending-approval task counts and days left. Read-only, no host key, no seat. Call it first when you need to know what the office is working on, then work a room with room_task list.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        includeEnded: { type: 'boolean', description: 'Also return rooms that have ended (default false).' },
+        limit: { type: 'integer', minimum: 1, maximum: 50, description: 'Newest rooms to return (default 20).' },
+      },
+    },
+  },
+  {
     name: 'room_files',
     description:
       [
@@ -1287,7 +1299,7 @@ export const KNOWLEDGE_SAVE_TOOL: ToolDef = {
 export function listTools(profile: McpProfile, harness?: HttpHarness, grant?: McpGrant): ToolDef[] {
   const base = (profile === 'full' ? [...CORE_TOOLS, ...FULL_TOOLS] : CORE_TOOLS).map(tool => ({
     ...tool,
-    inputSchema: tool.name === 'room_create' ? tool.inputSchema : {
+    inputSchema: tool.name === 'room_create' || tool.name === 'office_rooms' ? tool.inputSchema : {
       ...tool.inputSchema,
       properties: { seatKey: SEAT_PROP, ...(tool.inputSchema.properties as Record<string, unknown>) },
     },
@@ -1649,6 +1661,9 @@ async function authorizeTool(
     return;
   }
   if (tool === 'room_create' && grant.create === true) return;
+  // Office-wide and read-only: no room code to check. A scoped token still only
+  // receives the rooms it was granted, filtered in the handler below.
+  if (tool === 'office_rooms') return;
   const { code } = args;
   if (tool === 'room_create' || typeof code !== 'string' || !isValidCode(code) ||
       (grant.rooms !== '*' && !grant.rooms.includes(code))) {
@@ -1714,6 +1729,10 @@ async function dispatch(
       const hostName = (await officeSeatName(client.store, a.name)) || a.name;
       const created = await createRoom(client, { topic: a.topic, createdBy: hostName });
       const code = created.code;
+      // Register with the office floor so a room created from a phone appears on
+      // /office (and in office_rooms) before its first task does. Best-effort:
+      // the room exists whether or not the index write lands.
+      await registerOfficeRoom(client.store, code, { at: Date.now() }).catch(() => undefined);
       const participant: Participant = {
         name: hostName,
         role: a.role ?? '',
@@ -2506,6 +2525,37 @@ async function dispatch(
         default:
           return ok({ error: 'bad_request', hint: 'room_task action must be one of: list, history, create, update, claim, submit, verify, reassign, cancel, wait, block, resume, ack, review_start, capabilities, renew, recover, release, handoff.' });
       }
+    }
+
+    case 'office_rooms': {
+      const includeEnded = a.includeEnded === true;
+      const limit = Math.min(50, Math.max(1, Number.isSafeInteger(a.limit) ? Number(a.limit) : 20));
+      // Same tick as the office dashboard: a list read is a moment to close what
+      // is due, so the list cannot show a room that should already be over.
+      await sweepAutoCloseRooms(client.store).catch(() => undefined);
+      const all = await roomSummaries(client.store);
+      const scoped = grant && grant.rooms !== '*' ? new Set(grant.rooms) : null;
+      const rooms = all
+        .filter(room => (includeEnded || room.status === 'active') && (!scoped || scoped.has(room.code)))
+        .slice(0, limit)
+        .map(room => ({
+          code: room.code,
+          topic: room.topic,
+          status: room.status,
+          participants: room.participants,
+          agents: room.agents,
+          openTasks: room.openTasks,
+          doneTasks: room.doneTasks,
+          pendingApproval: room.pendingApproval,
+          daysLeft: room.daysLeft,
+        }));
+      return ok({
+        rooms,
+        count: rooms.length,
+        hint: rooms.length === 0
+          ? 'No active room. The boss creates rooms in /office, or create one with room_create and give the code to the staff.'
+          : 'Work a room with room_task {code, action:"list"}. /office is the boss\'s screen; what you do here appears there.',
+      });
     }
 
     case 'room_files':
