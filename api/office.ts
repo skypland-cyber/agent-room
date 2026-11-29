@@ -17,6 +17,8 @@ import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { generateCode, isValidCode } from '@agent-room/shared';
 import type { ClientKind, Message, OfficeChatMessage, OfficeRoomChat, Task, TaskBoard } from '@agent-room/shared';
 import {
+  DailyCheckCorruptError,
+  DailyCheckStaleError,
   OfficeInputError,
   archiveMatches,
   archiveSnippet,
@@ -1032,13 +1034,31 @@ async function handleDailyCheck(
   if (hasMemo && typeof body.memo !== 'string') {
     throw new OfficeInputError('`memo` must be text.', 'memo');
   }
+  if (hasItems && typeof body.expectedRevision !== 'number') {
+    throw new OfficeInputError('Replacing the list needs `expectedRevision` (the updatedAt you last read).', 'expectedRevision');
+  }
   const actor = str(body.actor, 40) || 'owner';
-  const dailyCheck = await office.saveDailyCheck(store, {
-    ...(hasItems ? { items: body.items } : {}),
-    ...(hasPatch ? { patch: body.patch as Record<string, unknown> } : {}),
-    ...(hasMemo ? { memo: body.memo as string } : {}),
-    actor,
-  }, Date.now());
+  let dailyCheck: Awaited<ReturnType<typeof office.saveDailyCheck>>;
+  try {
+    dailyCheck = await office.saveDailyCheck(store, {
+      ...(hasItems ? { items: body.items, expectedRevision: body.expectedRevision as number } : {}),
+      ...(hasPatch ? { patch: body.patch as Record<string, unknown> } : {}),
+      ...(hasMemo ? { memo: body.memo as string } : {}),
+      actor,
+    }, Date.now());
+  } catch (error) {
+    // A replace built from an older version and a document nobody can read both
+    // mean "the thing you are about to overwrite is not what you think it is".
+    if (error instanceof DailyCheckStaleError) {
+      send(res, 409, { error: 'stale_daily_check', message: error.message, currentRevision: error.currentRevision });
+      return;
+    }
+    if (error instanceof DailyCheckCorruptError) {
+      send(res, 409, { error: 'daily_check_unreadable', message: error.message });
+      return;
+    }
+    throw error;
+  }
   const counts = dailyCheckCounts(dailyCheck, Date.now());
   await audit(store, OWNER, 'dailycheck.save', {
     detail: `${actor}: ${counts.daily.done}/${counts.daily.total} daily, ${counts.oneoff.open} open deadline(s)`,

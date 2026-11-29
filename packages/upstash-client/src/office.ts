@@ -30,6 +30,8 @@ import {
   OFFICE_MAX_GUIDELINES,
   OFFICE_MAX_MEMORY_ENTRIES,
   DAILY_CHECK_VERSION,
+  DailyCheckCorruptError,
+  DailyCheckStaleError,
   applyDailyCheckPatch,
   archiveMatches,
   buildMinutes,
@@ -1285,6 +1287,12 @@ export async function getDailyCheck(client: UpstashClient, now = Date.now()): Pr
 export interface DailyCheckChange {
   /** Replacement rows. The dashboard sends the whole list only when it edits it. */
   items?: unknown;
+  /**
+   * Required with `items`: the `updatedAt` of the document the caller last read.
+   * A replace is the one write that can erase somebody else's row, so it only
+   * goes through against the version it was built from.
+   */
+  expectedRevision?: number;
   /** One row's change: `{ id, status?, note?, detail?, title?, when?, dueAt? }`. */
   patch?: Record<string, unknown>;
   /** The free line at the top; an empty string clears it. */
@@ -1307,14 +1315,30 @@ export async function saveDailyCheck(
   const ok = await casJson(client, DAILY_CHECK, current => {
     let base: OfficeDailyCheck;
     if (current) {
-      let parsed: unknown = {};
-      try { parsed = JSON.parse(current); } catch { parsed = {}; }
-      base = dailyCheckView(normalizeDailyCheck(parsed, now), now);
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(current);
+      } catch {
+        throw new DailyCheckCorruptError();
+      }
+      // A value that parses but is not a document (an array, null, an object with
+      // no `items`) is just as unreadable, and a save on top of it would replace
+      // whatever was there with an empty list.
+      const shape = parsed as { items?: unknown } | null;
+      if (!shape || typeof shape !== 'object' || Array.isArray(shape) || !Array.isArray(shape.items)) {
+        throw new DailyCheckCorruptError();
+      }
+      base = dailyCheckView(normalizeDailyCheck(shape, now), now);
     } else {
       base = seedDailyCheck(now);
     }
     let next = base;
     if (Array.isArray(change.items)) {
+      // Nothing stored yet means nothing to lose; otherwise the caller must have
+      // built this list from the version that is still there.
+      if (current && change.expectedRevision !== base.updatedAt) {
+        throw new DailyCheckStaleError(base.updatedAt);
+      }
       next = normalizeDailyCheck({ items: change.items, memo: base.memo, updatedBy: actor }, now);
     }
     if (change.patch && typeof change.patch === 'object') {

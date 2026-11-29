@@ -10,6 +10,7 @@ import {
   dailyCheckCounts,
   dailyCheckView,
   daysUntil,
+  isDay,
   normalizeDailyCheck,
   seedDailyCheck,
 } from './dailyCheck.js';
@@ -18,12 +19,19 @@ import { kstDay } from './office.js';
 const now = Date.parse('2026-11-30T03:00:00Z'); // 12:00 KST on 11-30
 
 describe('seed', () => {
-  it('carries the standing routines and the known deadlines, all pending', () => {
+  it('carries the standing routines and one placeholder deadline, all pending', () => {
     const doc = seedDailyCheck(now);
     expect(doc.items).toHaveLength(DAILY_CHECK_SEED_DAILY.length + DAILY_CHECK_SEED_ONEOFF.length);
     expect(doc.items.every(item => item.status === 'pending')).toBe(true);
     expect(doc.items.find(item => item.id === 'blog')).toMatchObject({ kind: 'daily', when: '21:20' });
-    expect(doc.items.find(item => item.id === 'privacy-check')).toMatchObject({ kind: 'oneoff', dueAt: '2026-11-30' });
+    // The only seeded deadline is a placeholder due a week after the first read.
+    expect(doc.items.find(item => item.id === 'example-deadline')).toMatchObject({ kind: 'oneoff', dueAt: '2026-12-07' });
+  });
+
+  it('carries no real deadline: the repository is public', () => {
+    expect(DAILY_CHECK_SEED_ONEOFF.every(row => row.title.startsWith('예시'))).toBe(true);
+    const serialized = JSON.stringify(seedDailyCheck(now));
+    expect(serialized).not.toMatch(/보험|대출|세금|소득세|마일리지|여행|계좌/);
   });
 
   it('does not carry a room code into source', () => {
@@ -41,12 +49,12 @@ describe('a day is a day', () => {
 
     const stored = JSON.parse(JSON.stringify(marked));
     stored.items.find((item: any) => item.id === 'brief').day = '2026-01-01';
-    stored.items.find((item: any) => item.id === 'privacy-check').status = 'done';
+    stored.items.find((item: any) => item.id === 'example-deadline').status = 'done';
 
     const view = dailyCheckView(stored, now);
     expect(view.items.find(item => item.id === 'brief')).toMatchObject({ status: 'pending' });
     expect(view.items.find(item => item.id === 'brief')!.note).toBeUndefined();
-    expect(view.items.find(item => item.id === 'privacy-check')!.status).toBe('done');
+    expect(view.items.find(item => item.id === 'example-deadline')!.status).toBe('done');
   });
 
   it('stamps a status that was stored without a day, so it expires tomorrow', () => {
@@ -62,21 +70,21 @@ describe('counts', () => {
     const doc = seedDailyCheck(now);
     let next = applyDailyCheckPatch(doc, { id: 'brief', status: 'done' }, 'owner', now);
     next = applyDailyCheckPatch(next, { id: 'news', status: 'attention', note: '5선 중 2건만 확인' }, 'owner', now);
-    next = applyDailyCheckPatch(next, { id: 'privacy-check', status: 'done' }, 'owner', now);
+    next = applyDailyCheckPatch(next, { id: 'example-deadline', status: 'done' }, 'owner', now);
     const counts = dailyCheckCounts(next, now);
     expect(counts.daily.total).toBe(DAILY_CHECK_SEED_DAILY.length);
     expect(counts.daily.done).toBe(1);
     expect(counts.daily.attention).toBe(1);
     expect(counts.daily.pending).toBe(DAILY_CHECK_SEED_DAILY.length - 2);
     expect(counts.oneoff.done).toBe(1);
-    // 11-30 is the seed's first due day, so nothing is late yet.
+    // The seeded deadline is a week out, so nothing is late yet.
     expect(counts.oneoff.overdue).toBe(0);
-    expect(counts.oneoff.open).toBe(DAILY_CHECK_SEED_ONEOFF.length - 1);
+    expect(counts.oneoff.open).toBe(0);
   });
 
   it('marks a deadline past its day as overdue until it is closed', () => {
     const doc = seedDailyCheck(now);
-    const later = now + 5 * 86_400_000; // 12-05
+    const later = now + 10 * 86_400_000; // 12-10, three days past the seeded 12-07
     const counts = dailyCheckCounts(dailyCheckView(doc, later), later);
     expect(counts.oneoff.overdue).toBeGreaterThan(0);
   });
@@ -94,6 +102,24 @@ describe('days until', () => {
 describe('patch', () => {
   it('refuses a row that does not exist', () => {
     expect(() => applyDailyCheckPatch(seedDailyCheck(now), { id: 'nope', status: 'done' }, 'owner', now)).toThrow(/no daily check row/);
+  });
+
+  it('refuses a due day that is not a real day, and keeps the one it had', () => {
+    const doc = seedDailyCheck(now);
+    for (const typo of ['2026-12-7', '2026-02-30', 'tomorrow', 20261207]) {
+      expect(() => applyDailyCheckPatch(doc, { id: 'example-deadline', dueAt: typo }, 'owner', now)).toThrow(/real day/);
+    }
+    const moved = applyDailyCheckPatch(doc, { id: 'example-deadline', dueAt: '2026-12-24' }, 'owner', now);
+    expect(moved.items.find(item => item.id === 'example-deadline')!.dueAt).toBe('2026-12-24');
+    const cleared = applyDailyCheckPatch(moved, { id: 'example-deadline', dueAt: '' }, 'owner', now);
+    expect(cleared.items.find(item => item.id === 'example-deadline')!.dueAt).toBeUndefined();
+  });
+
+  it('never leaves a due day on a routine', () => {
+    const doc = seedDailyCheck(now);
+    const items = doc.items.map(item => (item.id === 'brief' ? { ...item, dueAt: '2026-12-01' } : item));
+    const next = applyDailyCheckPatch({ ...doc, items }, { id: 'brief', status: 'done' }, 'owner', now);
+    expect(next.items.find(item => item.id === 'brief')).not.toHaveProperty('dueAt');
   });
 
   it('keeps a detail it was not asked to change, and can clear a note', () => {
@@ -118,5 +144,15 @@ describe('normalise', () => {
     expect(doc.items[0]).not.toHaveProperty('secret');
     expect(doc.items[0]!.kind).toBe('daily');
     expect(doc.items[0]!.when).toBe('매일');
+  });
+});
+
+describe('isDay', () => {
+  it('accepts real calendar days only', () => {
+    expect(isDay('2026-12-31')).toBe(true);
+    expect(isDay('2028-02-29')).toBe(true);
+    expect(isDay('2026-02-29')).toBe(false);
+    expect(isDay('2026-13-01')).toBe(false);
+    expect(isDay('2026-1-01')).toBe(false);
   });
 });

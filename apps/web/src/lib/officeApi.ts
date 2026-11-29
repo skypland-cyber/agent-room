@@ -244,7 +244,7 @@ export const saveSettings = (settings: Partial<OfficeSettings>) =>
  */
 export const getDailyCheck = () =>
   request<{ dailyCheck: OfficeDailyCheck }>('dailyCheck.get').then(payload => payload.dailyCheck);
-export const saveDailyCheck = (change: { items?: unknown; patch?: Record<string, unknown>; memo?: string; actor?: string }) =>
+export const saveDailyCheck = (change: { items?: unknown; expectedRevision?: number; patch?: Record<string, unknown>; memo?: string; actor?: string }) =>
   request<{ dailyCheck: OfficeDailyCheck }>('dailyCheck.save', change).then(payload => payload.dailyCheck);
 
 export const getUsage = () =>

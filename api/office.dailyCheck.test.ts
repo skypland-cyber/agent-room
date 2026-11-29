@@ -86,7 +86,7 @@ describe('daily check', () => {
     expect(res.statusCode).toBe(200);
     const items: any[] = res.jsonBody.dailyCheck.items;
     expect(items.filter(item => item.kind === 'daily')).toHaveLength(8);
-    expect(items.filter(item => item.kind === 'oneoff').length).toBeGreaterThanOrEqual(8);
+    expect(items.filter(item => item.kind === 'oneoff').map(item => item.id)).toEqual(['example-deadline']);
     expect(items.filter(item => item.kind === 'daily').every(item => item.status === 'pending')).toBe(true);
     // A read of the check itself is one GET; the usage counter is the second
     // command. Nothing was written to the check key.
@@ -127,7 +127,7 @@ describe('daily check', () => {
     expect(brief.status).toBe('pending');
     expect(brief.note).toBeUndefined();
     // A deadline is not a routine: its status survives the date.
-    const deadline = res.jsonBody.dailyCheck.items.find((item: any) => item.id === 'privacy-check');
+    const deadline = res.jsonBody.dailyCheck.items.find((item: any) => item.id === 'example-deadline');
     expect(deadline.kind).toBe('oneoff');
     expect(deadline.status).toBe('pending');
   });
@@ -137,8 +137,9 @@ describe('daily check', () => {
     const res = await call('dailyCheck.save', {
       items: [
         { id: 'a', kind: 'daily', title: '아침 정리', when: '08:00', status: 'running' },
-        { id: 'b', kind: 'oneoff', title: '보험 갱신', when: '마감', dueAt: '2026-12-31' },
+        { id: 'b', kind: 'oneoff', title: '예시 마감', when: '마감', dueAt: '2026-12-31' },
       ],
+      expectedRevision: 0,
       memo: '12월은 마감이 많음',
       actor: 'owner',
     }, cookie);
@@ -164,6 +165,7 @@ describe('daily check', () => {
 
     const duplicate = await call('dailyCheck.save', {
       items: [{ id: 'x', title: 'one' }, { id: 'x', title: 'two' }],
+      expectedRevision: 0,
     }, cookie);
     expect(duplicate.statusCode).toBe(400);
     expect(duplicate.jsonBody.error).toBe('invalid_input');
@@ -173,6 +175,59 @@ describe('daily check', () => {
 
     const badStatus = await call('dailyCheck.save', { patch: { id: 'brief', status: 'maybe' } }, cookie);
     expect(badStatus.statusCode).toBe(400);
+  });
+
+  it('refuses a whole-list replace built from an old version, and keeps the patch made since', async () => {
+    const cookie = await signIn();
+    const first = await call('dailyCheck.save', { patch: { id: 'brief', status: 'done' } }, cookie);
+    const revision = first.jsonBody.dailyCheck.updatedAt;
+    await new Promise(resolve => setTimeout(resolve, 5));
+    await call('dailyCheck.save', { patch: { id: 'sales', status: 'done', note: '판매 0건' }, actor: '망고' }, cookie);
+
+    const stale = await call('dailyCheck.save', {
+      items: [{ id: 'only', kind: 'daily', title: '하나만 남기기' }],
+      expectedRevision: revision,
+    }, cookie);
+    expect(stale.statusCode).toBe(409);
+    expect(stale.jsonBody).toMatchObject({ error: 'stale_daily_check' });
+    expect(stale.jsonBody.currentRevision).toBeGreaterThan(revision);
+
+    const after = await call('dailyCheck.get', {}, cookie);
+    expect(after.jsonBody.dailyCheck.items.find((item: any) => item.id === 'sales')).toMatchObject({ status: 'done', note: '판매 0건' });
+
+    const missing = await call('dailyCheck.save', { items: [{ id: 'only', title: 'x' }] }, cookie);
+    expect(missing.statusCode).toBe(400);
+    expect(missing.jsonBody).toMatchObject({ error: 'invalid_input', field: 'expectedRevision' });
+  });
+
+  it('refuses a due day that is not a real day, and keeps the deadline', async () => {
+    const cookie = await signIn();
+    await call('dailyCheck.save', { patch: { id: 'example-deadline', dueAt: '2026-12-24' } }, cookie);
+    const typo = await call('dailyCheck.save', { patch: { id: 'example-deadline', dueAt: '2026-12-7' } }, cookie);
+    expect(typo.statusCode).toBe(400);
+    expect(typo.jsonBody).toMatchObject({ error: 'invalid_input', field: 'patch.dueAt' });
+    const again = await call('dailyCheck.get', {}, cookie);
+    expect(again.jsonBody.dailyCheck.items.find((item: any) => item.id === 'example-deadline').dueAt).toBe('2026-12-24');
+  });
+
+  it('will not overwrite a stored document it cannot read', async () => {
+    const cookie = await signIn();
+    fake.store.set(KEY, '{not json');
+    const res = await call('dailyCheck.save', { patch: { id: 'brief', status: 'done' } }, cookie);
+    expect(res.statusCode).toBe(409);
+    expect(res.jsonBody).toMatchObject({ error: 'daily_check_unreadable' });
+    expect(fake.store.get(KEY)).toBe('{not json');
+  });
+
+  it('treats a value that parses but is not a document as unreadable too', async () => {
+    const cookie = await signIn();
+    for (const junk of ['[]', 'null', '{"updatedAt":1}']) {
+      fake.store.set(KEY, junk);
+      const res = await call('dailyCheck.save', { memo: '무언가' }, cookie);
+      expect(res.statusCode).toBe(409);
+      expect(res.jsonBody.error).toBe('daily_check_unreadable');
+      expect(fake.store.get(KEY)).toBe(junk);
+    }
   });
 
   it('leaves a change in the audit log', async () => {

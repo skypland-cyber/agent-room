@@ -167,7 +167,9 @@ day**, and **what is due on a date**.
 - **Deadlines** — the one-off things (a claim deadline, a premium, a trip still
   to be checked) with a due date and a `D-{n}` / `오늘` / `{n}일 지남` badge. They
   do not reset; they stay open until somebody closes them, and one that passed
-  its day counts as overdue until then.
+  its day counts as overdue until then. The seed carries **one placeholder row**,
+  not the boss's real dates: this repository is public, so actual deadlines are
+  written into Redis by the assistant through `dailyCheck.save`.
 - **Office right now** — staff online, open work, approvals waiting and open
   rooms, plus today's request budget, all read from the `overview` this page has
   already loaded. The tab adds **one** request of its own.
@@ -176,7 +178,12 @@ The boss can correct any row by hand (status, note) or leave today's line in the
 memo; the assistant syncs what a run actually found through the same action. A
 row is written one at a time — `dailyCheck.save { patch: { id, status, note } }`
 — so a click in the dashboard and a sync from a scheduled run cannot overwrite
-each other.
+each other. Replacing the whole list (`items`) is the one write that could erase
+somebody else's row, so it must carry `expectedRevision` (the `updatedAt` it was
+built from); a mismatch is `409 stale_daily_check` with the version now in force.
+A stored document that cannot be read is never overwritten — `409
+daily_check_unreadable` instead, so a broken value is not replaced by an empty
+list.
 
 ### AI staff
 

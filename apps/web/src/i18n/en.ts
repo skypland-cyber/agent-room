@@ -142,7 +142,7 @@ export const en: Record<MessageKey, string> = {
   'dailyCheck.count.attention': '{count} need a look',
   'dailyCheck.count.deadlines': '{open} deadline(s) · {overdue} overdue',
   'dailyCheck.section.daily': 'Daily routines',
-  'dailyCheck.section.dailyHint': 'A routine starts again every day; yesterday\'s tick is back to pending by morning.',
+  'dailyCheck.section.dailyHint': 'A routine starts again every day; yesterday\'s tick is back to pending by morning. If this page stayed open past midnight, refresh it.',
   'dailyCheck.section.live': 'Office right now',
   'dailyCheck.section.liveHint': 'The office as it was when this screen opened.',
   'dailyCheck.section.oneoff': 'Upcoming deadlines',

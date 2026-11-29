@@ -70,6 +70,27 @@ export interface OfficeDailyCheck {
 export const DAILY_CHECK_VERSION = 1;
 
 /**
+ * A whole-list replace built from a version that is no longer stored.
+ * The API answers 409 `stale_daily_check` with the version now in force.
+ */
+export class DailyCheckStaleError extends Error {
+  readonly currentRevision: number;
+  constructor(currentRevision: number) {
+    super('The daily check changed since you read it. Reload and try again.');
+    this.name = 'DailyCheckStaleError';
+    this.currentRevision = currentRevision;
+  }
+}
+
+/** The stored document does not parse; saving over it would erase every row. */
+export class DailyCheckCorruptError extends Error {
+  constructor() {
+    super('The stored daily check is unreadable, so it was not overwritten. Restore it from a backup first.');
+    this.name = 'DailyCheckCorruptError';
+  }
+}
+
+/**
  * The rows a brand-new office starts with.
  *
  * Deliberately no room code, no account, no insurer and no amount: this repo is
@@ -89,16 +110,16 @@ export const DAILY_CHECK_SEED_DAILY: Array<Pick<DailyCheckItem, 'id' | 'title' |
   { id: 'social', title: '💬 스레드·인스타 반응 확인', when: '매일' },
 ];
 
-/** Deadlines known when the tab was built; the assistant keeps them current. */
-export const DAILY_CHECK_SEED_ONEOFF: Array<Pick<DailyCheckItem, 'id' | 'title' | 'when' | 'dueAt'>> = [
-  { id: 'privacy-check', title: '개인정보 유출 조회 (포인트 적립)', when: '마감', dueAt: '2026-11-30' },
-  { id: 'tax-mid', title: '종합소득세 중간예납 대상 확인', when: '마감', dueAt: '2026-11-30' },
-  { id: 'loan-interest', title: '보험계약대출 이자 자동이체 확인', when: '마감', dueAt: '2026-11-30' },
-  { id: 'event-1', title: '체험단 당첨 확인', when: '18:10', dueAt: '2026-12-03' },
-  { id: 'event-2', title: '리뷰이벤트 당첨 확인', when: '13:30', dueAt: '2026-12-07' },
-  { id: 'event-3', title: '체험단 당첨 확인 (2건째)', when: '17:10', dueAt: '2026-12-07' },
-  { id: 'trip-weather', title: '여행 출발 전 날씨 · 탐방로 확인', when: '08:30', dueAt: '2026-12-15' },
-  { id: 'mileage-merge', title: '항공사 마일리지 통합 사전 동의', when: '마감 전', dueAt: '2026-12-17' },
+/**
+ * One placeholder deadline, so the section is not empty on day one.
+ *
+ * Real deadlines are somebody's life — a tax date, a loan, a trip — and this
+ * repository is public, so they never live here. The assistant writes them into
+ * Redis through `dailyCheck.save`; the seed only shows what a deadline row looks
+ * like, due a week after the first read so it is never born overdue.
+ */
+export const DAILY_CHECK_SEED_ONEOFF: Array<Pick<DailyCheckItem, 'id' | 'title' | 'when'> & { dueInDays: number }> = [
+  { id: 'example-deadline', title: '예시 마감 — 실제 마감은 API로 등록하고 이 행은 지워 주세요', when: '마감', dueInDays: 7 },
 ];
 
 /** The document a fresh office reads before anyone has saved anything. */
@@ -114,7 +135,7 @@ export function seedDailyCheck(now: number): OfficeDailyCheck {
       })),
       ...DAILY_CHECK_SEED_ONEOFF.map((row, index) => ({
         id: row.id, kind: 'oneoff' as const, title: row.title, when: row.when,
-        dueAt: row.dueAt, status: 'pending' as const, order: index,
+        dueAt: kstDay(now + row.dueInDays * 86_400_000), status: 'pending' as const, order: index,
       })),
     ],
   };
@@ -128,8 +149,11 @@ function isStatus(value: unknown): value is DailyCheckStatus {
   return typeof value === 'string' && (DAILY_CHECK_STATUSES as string[]).includes(value);
 }
 
-function isDay(value: unknown): value is string {
-  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
+/** A real calendar day in YYYY-MM-DD — "2026-02-30" has the shape but not the day. */
+export function isDay(value: unknown): value is string {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00Z`);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 }
 
 /**
@@ -293,7 +317,14 @@ export function applyDailyCheckPatch(
   const detail = patch.detail === undefined ? current.detail : text(patch.detail, 80);
   const title = patch.title === undefined ? current.title : text(patch.title, DAILY_CHECK_TITLE_MAX) || current.title;
   const when = patch.when === undefined ? current.when : text(patch.when, 40) || current.when;
-  const dueAt = patch.dueAt === undefined ? current.dueAt : (isDay(patch.dueAt) ? patch.dueAt : undefined);
+  // A due day is either a real day or an explicit clear ('' / null). Anything
+  // else is a typo, and a typo must not quietly delete the deadline it meant to move.
+  let dueAt = current.dueAt;
+  if (patch.dueAt !== undefined) {
+    if (patch.dueAt === '' || patch.dueAt === null) dueAt = undefined;
+    else if (isDay(patch.dueAt)) dueAt = patch.dueAt;
+    else throw new OfficeInputError('dueAt must be a real day written YYYY-MM-DD.', 'patch.dueAt');
+  }
   const changed = patch.status !== undefined || patch.note !== undefined || patch.detail !== undefined
     || patch.title !== undefined || patch.when !== undefined || patch.dueAt !== undefined;
   const stamped: DailyCheckItem = {
@@ -315,6 +346,8 @@ export function applyDailyCheckPatch(
     stamped.checkedBy = actor;
   }
   if (current.kind === 'oneoff' && !dueAt) delete stamped.dueAt;
+  // A routine carries no due day, even one left over from an older document.
+  if (current.kind === 'daily') delete stamped.dueAt;
   const items = [...doc.items];
   items[index] = stamped;
   return { ...doc, items };

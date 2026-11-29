@@ -150,7 +150,7 @@ export const ko = {
   'dailyCheck.count.attention': '확인 필요 {count}',
   'dailyCheck.count.deadlines': '마감 {open}건 · 지남 {overdue}건',
   'dailyCheck.section.daily': '매일 자동 체크 루틴',
-  'dailyCheck.section.dailyHint': '루틴은 날마다 새로 시작합니다. 어제의 완료 표시는 오늘 자동으로 대기로 돌아갑니다.',
+  'dailyCheck.section.dailyHint': '루틴은 날마다 새로 시작합니다. 어제의 완료 표시는 오늘 자동으로 대기로 돌아갑니다. 화면을 켜 둔 채 자정이 지났다면 새로고침해 주세요.',
   'dailyCheck.section.live': '오피스 실시간 지표',
   'dailyCheck.section.liveHint': '이 화면을 여는 순간의 사무실 상태입니다.',
   'dailyCheck.section.oneoff': '다가오는 마감 · 단발 체크',
