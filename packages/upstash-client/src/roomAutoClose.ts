@@ -52,8 +52,21 @@ export async function writeRoomAutoClose(
   code: string,
   plan: RoomAutoClose,
 ): Promise<Room> {
-  const room = await casRoom(client, code, current => ({ ...current, autoClose: plan }));
-  await indexRoomAutoClose(client, code).catch(() => undefined);
+  const room = await casRoom(client, code, current =>
+    current.standing === true || current.status !== 'active' ? current : { ...current, autoClose: plan },
+  );
+  if (room.autoClose && room.standing !== true) await indexRoomAutoClose(client, code).catch(() => undefined);
+  return room;
+}
+
+/** Enable the standing policy and remove any active deadline in the same room write. */
+export async function setRoomStanding(client: UpstashClient, code: string): Promise<Room> {
+  const room = await casRoom(client, code, current => {
+    if (current.status !== 'active' || (current.standing === true && !current.autoClose)) return current;
+    const { autoClose: _dropped, ...rest } = current;
+    return { ...rest, standing: true };
+  });
+  if (room.standing === true) await unindexRoomAutoClose(client, code).catch(() => undefined);
   return room;
 }
 
@@ -92,7 +105,7 @@ export async function closeRoomByAutoClose(
   at: number,
 ): Promise<Room> {
   const room = await casRoom(client, code, current => {
-    if (current.status !== 'active') return current;
+    if (current.status !== 'active' || current.standing === true || !current.autoClose) return current;
     const { autoClose: _dropped, ...rest } = current;
     return { ...rest, status: 'ended' as const, endedAt: at, autoClosedAt: at };
   });

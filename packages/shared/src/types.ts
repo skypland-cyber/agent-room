@@ -288,6 +288,8 @@ export interface Room {
   // board (see roomAutoClose.ts). Absent on a room that is not scheduled,
   // including every room stored before this field existed.
   autoClose?: RoomAutoClose;
+  /** Exempt this room from completion-based auto-close; its normal TTL still applies. */
+  standing?: true;
   // Epoch ms when the room was closed by that rule rather than by a person.
   autoClosedAt?: number;
 }

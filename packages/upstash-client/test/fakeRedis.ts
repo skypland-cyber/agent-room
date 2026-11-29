@@ -107,7 +107,11 @@ function run(fake: FakeRedis, cmd: unknown[]): unknown {
   const key = String(cmd[1]);
   switch (op) {
     case 'GET': return str(store, key);
-    case 'SET': store.set(key, String(cmd[2])); return 'OK';
+    case 'SET': {
+      if (cmd.slice(3).includes('NX') && store.has(key)) return null;
+      store.set(key, String(cmd[2]));
+      return 'OK';
+    }
     case 'DEL': return cmd.slice(1).reduce<number>((n, k) => n + (store.delete(String(k)) ? 1 : 0), 0);
     case 'RPUSH': { const l = list(store, key); l.push(...cmd.slice(2).map(String)); return l.length; }
     case 'LPUSH': { const l = list(store, key); l.unshift(...cmd.slice(2).map(String)); return l.length; }
@@ -177,6 +181,13 @@ function run(fake: FakeRedis, cmd: unknown[]): unknown {
         const entries = store.get(String(cmd[4]));
         const rows = Array.isArray(entries) && take > 0 ? entries.slice(-take) : [];
         return [total, useTail && since >= 0 ? 1 : 0, rows];
+      }
+      if (script.startsWith('-- room-cas')) {
+        const roomKey = String(cmd[3]);
+        const current = str(store, roomKey);
+        if (current === null || cmd[4] !== 'present' || current !== cmd[5]) return 0;
+        store.set(roomKey, String(cmd[6]));
+        return 1;
       }
       if (script.startsWith('-- office-cas')) return officeCas(store, cmd);
       if (script.startsWith('-- rate-limit')) {

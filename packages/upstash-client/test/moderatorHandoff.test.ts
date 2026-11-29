@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import type { Participant, Room } from '@agent-room/shared';
+import { installFakeRedis as installSharedFakeRedis } from './fakeRedis.js';
 import {
   createClient,
   pickDeputyModerator,
@@ -12,24 +13,9 @@ import {
 const ENV = { url: 'https://example.upstash.io', token: 't' };
 const CODE = 'TST-CDE-FGH';
 
-// In-memory Upstash fake (see tasks.test.ts) so the sweep's read-modify-write
-// against room: and turn-state: keys actually round-trips.
-function installFakeRedis(seed: Record<string, string> = {}): Map<string, string> {
-  const store = new Map<string, string>(Object.entries(seed));
-  vi.stubGlobal('fetch', vi.fn(async (_url: string, init: any) => {
-    const args = JSON.parse(init.body) as string[];
-    const [op, key, val] = args;
-    let result: unknown = null;
-    if (op === 'GET') result = store.has(key) ? store.get(key) : null;
-    else if (op === 'SET') {
-      // Honor SET ... NX so the dedupe claim (the only NX writer) round-trips:
-      // a second SET NX on an existing key returns null (lost the race).
-      if (args.includes('NX') && store.has(key)) { result = null; }
-      else { store.set(key, val as string); result = 'OK'; }
-    }
-    else if (op === 'DEL') { result = store.delete(key) ? 1 : 0; }
-    return new Response(JSON.stringify({ result }), { headers: { 'Content-Type': 'application/json' } });
-  }));
+function installFakeRedis(seed: Record<string, string>) {
+  const { store } = installSharedFakeRedis();
+  for (const [key, value] of Object.entries(seed)) store.set(key, value);
   return store;
 }
 

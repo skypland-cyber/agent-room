@@ -83,7 +83,7 @@ const WRITE_ACTIONS = new Set([
   'projects.guideline.add', 'projects.guideline.update', 'projects.guideline.delete', 'projects.link',
   'tasks.pause', 'tasks.resume', 'tasks.abort', 'tasks.approve', 'tasks.reject', 'tasks.retry', 'tasks.qa', 'tasks.requestApproval',
   'archives.capture', 'archives.delete',
-  'rooms.end', 'rooms.delete', 'rooms.handoff', 'rooms.say',
+  'rooms.end', 'rooms.delete', 'rooms.handoff', 'rooms.say', 'rooms.setStanding',
   'templates.save', 'templates.delete', 'templates.apply',
   'settings.save',
   'dailyCheck.save',
@@ -522,12 +522,20 @@ async function handleTasks(store: ReturnType<typeof officeStore>, action: string
 async function handleRooms(store: ReturnType<typeof officeStore>, action: string, body: Record<string, unknown>, res: VercelResponse): Promise<void> {
   if (action === 'rooms.chat') { await handleRoomChat(store, body, res); return; }
   if (action === 'rooms.say') { await handleRoomSay(store, body, res); return; }
-  if (action !== 'rooms.end' && action !== 'rooms.delete' && action !== 'rooms.handoff') {
+  if (action !== 'rooms.end' && action !== 'rooms.delete' && action !== 'rooms.handoff' && action !== 'rooms.setStanding') {
     throw new OfficeApiError(`Unknown rooms action ${action}.`, 400, 'bad_request');
   }
   const code = requireCode(body);
   const room = await office.getRoom(store, code).catch(() => undefined);
   if (!room) throw new OfficeApiError(`No room ${code} (rooms expire 30 days after creation).`, 404, 'room_not_found');
+  if (action === 'rooms.setStanding') {
+    const updated = await office.setRoomStanding(store, code);
+    if (updated.status !== 'active') throw new OfficeApiError('The room has already ended.', 409, 'room_ended');
+    await invalidateOfficeOverview(store);
+    await audit(store, OWNER, 'room.standing_enabled', { roomCode: code });
+    send(res, 200, { code, standing: updated.standing });
+    return;
+  }
   if (action === 'rooms.handoff') {
     // The successor is opened, the open cards are recreated with their ids, the
     // note explains where they came from, and the source is archived. Ending
@@ -1152,7 +1160,7 @@ async function routeOffice(
     return;
   }
   if (action === 'rooms.end' || action === 'rooms.delete' || action === 'rooms.handoff'
-      || action === 'rooms.chat' || action === 'rooms.say') {
+      || action === 'rooms.chat' || action === 'rooms.say' || action === 'rooms.setStanding') {
     await handleRooms(store, action, body, res);
     return;
   }
