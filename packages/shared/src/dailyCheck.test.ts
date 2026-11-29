@@ -98,11 +98,11 @@ describe('patch', () => {
 
   it('keeps a detail it was not asked to change, and can clear a note', () => {
     const doc = seedDailyCheck(now);
-    const withDetail = applyDailyCheckPatch(doc, { id: 'standby', detail: 'FT9-7V4-MF8' }, '망고', now);
-    expect(withDetail.items.find(item => item.id === 'standby')!.detail).toBe('FT9-7V4-MF8');
+    const withDetail = applyDailyCheckPatch(doc, { id: 'standby', detail: 'ABC-DEF-GHJ' }, '망고', now);
+    expect(withDetail.items.find(item => item.id === 'standby')!.detail).toBe('ABC-DEF-GHJ');
     const cleared = applyDailyCheckPatch(withDetail, { id: 'standby', note: '' }, 'owner', now);
     expect(cleared.items.find(item => item.id === 'standby')!.note).toBeUndefined();
-    expect(cleared.items.find(item => item.id === 'standby')!.detail).toBe('FT9-7V4-MF8');
+    expect(cleared.items.find(item => item.id === 'standby')!.detail).toBe('ABC-DEF-GHJ');
   });
 });
 

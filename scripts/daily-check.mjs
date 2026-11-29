@@ -11,7 +11,7 @@
 //     --note "5선 중 2건만 확인 (나머지 원문 차단)" --by 망고
 //
 //   OFFICE_URL=… ADMIN_PASSWORD=… node scripts/daily-check.mjs detail standby \
-//     --text "FT9-7V4-MF8"
+//     --text "ABC-DEF-GHJ"
 //
 //   OFFICE_URL=… ADMIN_PASSWORD=… node scripts/daily-check.mjs memo --text "이번 주 매출 0건"
 //

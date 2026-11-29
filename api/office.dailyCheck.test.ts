@@ -97,12 +97,12 @@ describe('daily check', () => {
   it('saves one row, and the next read shows it', async () => {
     const cookie = await signIn();
     const saved = await call('dailyCheck.save', {
-      patch: { id: 'sales', status: 'done', note: '리틀리 0건 · 크몽 심사 2건', detail: 'FT9-7V4-MF8' },
+      patch: { id: 'sales', status: 'done', note: '리틀리 0건 · 크몽 심사 2건', detail: 'ABC-DEF-GHJ' },
       actor: '망고',
     }, cookie);
     expect(saved.statusCode).toBe(200);
     const row = saved.jsonBody.dailyCheck.items.find((item: any) => item.id === 'sales');
-    expect(row).toMatchObject({ status: 'done', note: '리틀리 0건 · 크몽 심사 2건', detail: 'FT9-7V4-MF8', checkedBy: '망고' });
+    expect(row).toMatchObject({ status: 'done', note: '리틀리 0건 · 크몽 심사 2건', detail: 'ABC-DEF-GHJ', checkedBy: '망고' });
     expect(row.checkedAt).toBeGreaterThan(0);
     expect(row.day).toMatch(/^\d{4}-\d{2}-\d{2}$/);
 
