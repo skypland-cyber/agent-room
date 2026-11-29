@@ -36,10 +36,13 @@
 | 항목 | 결과 |
 | --- | --- |
 | `npm run test:api` | **349 통과** (기존 341 + 신규 8) |
-| packages 테스트 | shared **233 통과** (신규 dailyCheck 11건 포함) |
+| package 테스트 (`npm test`) | shared **233** · upstash-client **30** (7 skip) · room-persistence **332** |
 | `npm test -w apps/web` | **258 통과** (기존 257 + 신규 1) |
 | `npm run build:ordered` | 성공 |
 | `tsc -p api`, web `tsc --noEmit` | 통과 |
+| Vercel 프리뷰 | 배포 **성공**(`agent-room-git-feat-office-daily-check-skypland-4973.vercel.app`, `/office` 200) |
+
+프리뷰에서 로그인은 못했습니다 — Preview 환경에 `ADMIN_PASSWORD`가 없어 `status.configured=false`로 내려옵니다(기존 `/office`와 같은 조건, 코드 무관). 그래서 API 동작은 로컬 가짜 Redis로 실제 핸들러를 돌려 확인했고, 화면은 로컬 빌드 번들로 확인했습니다.
 
 신규 테스트가 확인하는 것: 세션 없이는 401 · 첫 읽기가 키를 만들지 않음(SET 0회) · 한 행 저장 후 재조회 반영 · 날짜 넘김 리셋(마감은 유지) · 목록 교체·메모 지우기 · 없는 행/중복 id/모르는 상태는 400 `invalid_input` · 감사 로그 기록.
 

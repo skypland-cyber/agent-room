@@ -64,10 +64,15 @@ export function OfficeDailyCheckPanel({ overview }: { overview: OfficeOverview }
   // free tier is not paying for a list that changes twice a day.
   useEffect(() => { void load(); }, [load]);
 
-  const { busy, error, run } = useOfficeAction(load);
+  const { busy, error, run } = useOfficeAction();
 
+  // The save answers with the whole document, so a click costs one write and no
+  // follow-up read: the tab stays at "one GET when it opens".
   const patch = (id: string, change: Record<string, unknown>) =>
-    run(`patch:${id}`, () => saveDailyCheck({ patch: { id, actor: 'owner', ...change }, actor: 'owner' }));
+    run(`patch:${id}`, async () => {
+      const next = await saveDailyCheck({ patch: { id, actor: 'owner', ...change }, actor: 'owner' });
+      setDoc(next);
+    });
 
   const startNote = (item: DailyCheckItem) => {
     setEditing(item.id);
