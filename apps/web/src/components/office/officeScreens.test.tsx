@@ -21,6 +21,7 @@ import { OfficeAutomationPanel } from './OfficeAutomationPanel.js';
 import { OfficeSettingsPanel } from './OfficeSettingsPanel.js';
 import { OfficeArchivePanel } from './OfficeArchivePanel.js';
 import { OfficeTodayCard, UsageGauge } from './OfficeTodayCard.js';
+import { OfficeShortsStudio } from './OfficeShortsStudio.js';
 import { OfficeDailyCheckPanel } from './OfficeDailyCheckPanel.js';
 
 const now = 1_800_000_000_000;
@@ -497,6 +498,22 @@ describe('office screens render', () => {
     expect(html).toContain('반복 실행 일정과 최근 실행 결과를 확인합니다.');
     expect(html).toContain('정기 루틴을 불러오는 중…');
     expect(html).not.toContain('저장 완료');
+  });
+  it('renders the shorts studio before its queue has arrived', () => {
+    // The list loads in an effect; the server render is the empty studio. What
+    // matters is that the six roles, the link field and the start button are
+    // there — a boss opening the tab must see how to begin, not a spinner.
+    const html = renderToStaticMarkup(<OfficeShortsStudio agents={agents} />);
+    expect(html).toContain('쇼핑 콘텐츠 제작팀');
+    expect(html).toContain('쿠팡 상품 링크');
+    expect(html).toContain('영상 제작 시작');
+    expect(html).toContain('상품 정보 직접 입력');
+    // Six role badges, each on an existing staff seat.
+    for (const role of ['상품분석', '광고기획', '영상제작', '품질관리', 'SNS 운영', '성과분석']) {
+      expect(html).toContain(role);
+    }
+    expect(html).toContain('제작 이력');
+    expect(html).toContain('수익 관리');
   });
 });
 

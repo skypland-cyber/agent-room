@@ -22,6 +22,7 @@ import { OfficeArchivePanel } from '../components/office/OfficeArchivePanel.js';
 import { OfficeAutomationPanel } from '../components/office/OfficeAutomationPanel.js';
 import { OfficeWorkshopRoutines } from '../components/office/OfficeWorkshopRoutines.js';
 import { OfficeSettingsPanel } from '../components/office/OfficeSettingsPanel.js';
+import { OfficeShortsStudio } from '../components/office/OfficeShortsStudio.js';
 import { OfficeDailyCheckPanel } from '../components/office/OfficeDailyCheckPanel.js';
 import { UsageGauge } from '../components/office/OfficeTodayCard.js';
 import { Badge, Button, Card, Empty, ErrorNote, Field, Input, SectionTitle, formatDate, timeAgo, useVisibleInterval } from '../components/office/ui.js';
@@ -29,7 +30,7 @@ import { listTemplates, officeLogin, officeLogout, officeOverview, officeStatus,
 import { errorText, setupStepsText, warningText } from '../i18n/errors.js';
 import { useI18n, type MessageKey } from '../i18n/index.js';
 
-type TabKey = 'floor' | 'lounge' | 'work' | 'dailycheck' | 'staff' | 'projects' | 'record' | 'recurring' | 'limits';
+type TabKey = 'floor' | 'lounge' | 'work' | 'shorts' | 'dailycheck' | 'staff' | 'projects' | 'record' | 'recurring' | 'limits';
 
 /**
  * How often a visible tab re-reads the dashboard. The office's free tier allows
@@ -42,6 +43,9 @@ const POLL_MS: Record<TabKey, number> = {
   floor: 240_000,
   lounge: 240_000,
   work: 120_000,
+  // The studio polls its own queue while something is rendering; the dashboard
+  // underneath it does not need to be any fresher than the rest.
+  shorts: 240_000,
   // The daily check has a key of its own that the tab reads once when it opens
   // (`dailyCheck.get`); this number only paces the overview here.
   dailycheck: 240_000,
@@ -56,6 +60,7 @@ const TABS: Array<{ key: TabKey; labelKey: MessageKey; badge?: (overview: Office
   { key: 'floor', labelKey: 'office.tab.floor' },
   { key: 'lounge', labelKey: 'chat.loungeTab' },
   { key: 'work', labelKey: 'office.tab.work', badge: overview => overview.counts.pendingApproval },
+  { key: 'shorts', labelKey: 'office.tab.shorts' },
   { key: 'dailycheck', labelKey: 'office.tab.dailyCheck' },
   { key: 'staff', labelKey: 'office.tab.staff' },
   { key: 'projects', labelKey: 'office.tab.projects' },
@@ -373,6 +378,8 @@ export function Office() {
             lounge onOpenRoom={code => navigate(`/r/${code}`)} onLoungeSettings={() => setTab('limits')} />
         ) : tab === 'work' ? (
           <OfficeWorkPanel overview={overview} onChanged={onChanged} />
+        ) : tab === 'shorts' ? (
+          <OfficeShortsStudio agents={overview.agents} onChanged={onChanged} />
         ) : tab === 'dailycheck' ? (
           <OfficeDailyCheckPanel overview={overview} />
         ) : tab === 'staff' ? (

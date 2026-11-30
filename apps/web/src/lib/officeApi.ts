@@ -15,6 +15,9 @@ import type {
   OfficeRoomChat,
   OfficeSettings,
   OfficeTemplate,
+  ShortsJob,
+  ShortsSummary,
+  ShortsTeam,
 } from '@agent-room/shared';
 
 export interface OfficeStatus {
@@ -287,3 +290,42 @@ export const restoreBackup = (
   mode: 'merge' | 'replace',
   options: { dryRun?: boolean; allowChecksumMismatch?: boolean } = {},
 ) => request<{ restored: Record<string, unknown>; mode: string; dryRun: boolean }>('backup.restore', { backup, mode, ...options });
+
+// ─── 쇼핑 콘텐츠 제작팀 ─────────────────────────────────────────────────────
+//
+// The studio's own calls. A job id is the unit: the list carries summaries for
+// the history table, `shorts.get` the whole document for the card that is open.
+// Nothing here renders — the queue and the local worker do (see docs/shorts-studio.md).
+
+export interface ShortsListPayload {
+  jobs: ShortsSummary[];
+  team: ShortsTeam;
+  today: number;
+  dailyLimit: number;
+  disclosure: string;
+  workerConfigured: boolean;
+}
+
+export interface ShortsPreviewPayload {
+  ok: boolean;
+  needsManual: boolean;
+  reason?: string;
+  message?: string;
+  product?: { url: string; name: string; price?: number; imageUrls: string[]; features: string[] };
+}
+
+export type ShortsJobPayload = { job: ShortsJob; videoUrl: string | null; downloadUrl: string | null; posterUrl: string | null };
+
+export const shortsList = () => request<ShortsListPayload>('shorts.list');
+export const shortsGet = (id: string) => request<ShortsJobPayload>('shorts.get', { id });
+export const shortsPreview = (url: string) => request<ShortsPreviewPayload>('shorts.preview', { url });
+export const shortsCreate = (input: { url?: string; manual?: Record<string, unknown>; affiliateLink?: string }) =>
+  request<ShortsJobPayload>('shorts.create', input);
+export const shortsUpdate = (id: string, patch: { lines?: Array<{ role: string; text: string }>; affiliateLink?: string; notes?: string }) =>
+  request<ShortsJobPayload>('shorts.update', { id, patch });
+export const shortsApprove = (id: string) => request<ShortsJobPayload>('shorts.approve', { id });
+export const shortsPublish = (id: string) => request<ShortsJobPayload>('shorts.publish', { id });
+export const shortsSaveStats = (id: string, stats: { views: number; clicks: number; orders: number; revenue: number }) =>
+  request<ShortsJobPayload>('shorts.stats', { id, stats });
+export const shortsDelete = (id: string) => request<{ removed: boolean }>('shorts.delete', { id });
+export const shortsSaveTeam = (team: ShortsTeam) => request<{ team: ShortsTeam }>('shorts.team.save', { team }).then(payload => payload.team);

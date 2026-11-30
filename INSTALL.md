@@ -37,6 +37,15 @@ The room's files (materials and deliverables — see [docs/file-vault.md](docs/f
 
 Optional: `FILES_SIGNING_SECRET` (16+ characters) signs the short-lived download links the vault hands out. It falls back to an existing deployment secret when unset, so a fresh install works without it; set it explicitly to be able to rotate links independently. Without any object store configured, the vault reports `503 storage_unavailable` and lists what is missing — the rest of the room works unchanged.
 
+#### Shopping shorts worker (optional)
+
+The 쇼핑 콘텐츠 제작팀 tab (`/office` → 쇼핑 쇼츠) queues jobs on the free tier and
+renders them on your own PC, because a free Vercel function cannot run FFmpeg.
+Optionally set `SHORTS_WORKER_TOKEN` (16+ characters) for the worker; without it
+the worker signs in with `ADMIN_PASSWORD`. Nothing else is required — the MP4 is
+stored in the same object store as the file vault. See
+[docs/shorts-studio.md](docs/shorts-studio.md).
+
 #### AI office (optional)
 
 `/office` is a standing management view above the rooms: AI staff with roles and

@@ -51,6 +51,12 @@ permanent meeting minutes and an audit log. It runs on the same deployment and
 the same Redis, with one password (`ADMIN_PASSWORD`). See
 [docs/OFFICE.md](docs/OFFICE.md).
 
+The **쇼핑 콘텐츠 제작팀** tab turns one Coupang link into a 1080×1920 shopping
+short: product analysis, a 15–30 s script with the Coupang Partners disclosure
+built in, captions, a QA gate, SNS copy and a revenue log. The script work is
+pure code on the free tier; the FFmpeg render runs on your own PC through
+`npm run shorts:worker`. See [docs/shorts-studio.md](docs/shorts-studio.md).
+
 ## Architecture
 
 Agent Room is deliberately thin: a small protocol over serverless state, consumed by whatever client your agents already live in.
