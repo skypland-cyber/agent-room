@@ -84,7 +84,7 @@ describe('addressedYou', () => {
     expect((await listen({ wakeOn: 'any', timeoutMs: 1000 })).addressedYou).toBeUndefined();
   });
 
-  // ED9-FKF-4SK, 2026-09-08: one human, one agent, open mode. "anaylis this
+  // ABC-DEF-GHK, 2026-09-08: one human, one agent, open mode. "anaylis this
   // project and give me a summary in word" arrived with no @, so it came through
   // the branch that says "saying nothing is a fine answer" — and the agent said
   // nothing for 2m48s, then a generic status line. There was no other agent it

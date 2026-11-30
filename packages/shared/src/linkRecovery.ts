@@ -2,14 +2,14 @@
 // it doing when it went quiet".
 //
 // A seat proves it is alive by polling (`room_listen` stamps a heartbeat). That
-// stamp is coarse on purpose — one write per 30 seconds — so a gap between two
+// stamp is coarse on purpose — one write per two minutes — so a gap between two
 // stamps is normal and means nothing. The interesting cases sit either side of
 // that:
 //
-//   live        a stamp within the last 90 seconds; the seat is polling
+//   live        a stamp within the last 150 seconds; the seat is polling
 //   grace       quiet for a few minutes — a long tool call, a slow model turn,
 //               or the gap between two listen windows. Not offline yet.
-//   recovering  past the grace window and still under the stale threshold: the
+//   recovering  past the grace window and still under the strict threshold: the
 //               seat is probably gone but its work is still held, not lost. This
 //               is the window in which the dashboard should say so.
 //   offline     past the stale threshold (10 minutes, the same one presence
@@ -24,9 +24,15 @@
 import type { Task, TaskState } from './types.js';
 
 /** A stamp this recent means the seat is polling right now. */
-export const LINK_FRESH_MS = 90_000;
-/** Past this quiet period the dashboard says the seat is not answering yet. */
-export const LINK_GRACE_MS = 3 * 60_000;
+export const LINK_FRESH_MS = 150_000;
+/**
+ * Past this quiet period the dashboard says the seat is not answering yet.
+ *
+ * Four minutes is one full listen window (LISTEN_MAX_MS), so a seat that is
+ * holding a long poll is never drawn as gone during it; five minutes is past
+ * every normal cadence and is the point the dashboard starts saying so.
+ */
+export const LINK_GRACE_MS = 4 * 60_000;
 /** The same threshold presence uses for "offline" (OFFICE_HEARTBEAT_STALE_MS). */
 export const LINK_STALE_MS = 10 * 60_000;
 

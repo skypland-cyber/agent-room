@@ -2,6 +2,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { AVATAR_PALETTE, ROOM_TTL_SECONDS, type Room } from '@agent-room/shared';
 import { createClient, createRoom, getRoom, RoomNotFoundError, casRoom, ConcurrencyError, joinRoom, InterviewRoomBusyError } from '../src/index.js';
 import { sha256Hex } from '../src/sha256.js';
+import { installFakeRedis } from './fakeRedis.js';
+import { listArmedAutoCloseRooms, writeRoomAutoClose } from '../src/roomAutoClose.js';
 
 const ENV = { url: 'https://example.upstash.io', token: 't' };
 
@@ -79,7 +81,7 @@ describe('casRoom', () => {
     const base: Room = { code: 'A', topic: 't', createdAt: 0, createdBy: 'x', status: 'active', version: 3, participants: [] };
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(mockResp({ result: JSON.stringify(base) }))             // GET
-      .mockResolvedValueOnce(mockResp({ result: 'OK' }));                            // SET
+      .mockResolvedValueOnce(mockResp({ result: 1 }));                            // EVAL
 
     vi.stubGlobal('fetch', fetchMock);
     const client = createClient(ENV);
@@ -88,6 +90,33 @@ describe('casRoom', () => {
     expect(updated.topic).toBe('changed');
     expect(updated.version).toBe(4);
     expect(fetchMock).toHaveBeenCalledTimes(2);
+    const write = JSON.parse(fetchMock.mock.calls[1]![1].body);
+    expect(write[0]).toBe('EVAL');
+    expect(write[1]).toContain('KEEPTTL');
+    expect(write.slice(2, 6)).toEqual([1, 'room:A', 'present', JSON.stringify(base)]);
+  });
+
+  it('does not write when the mutator returns the current room', async () => {
+    const base: Room = { code: 'A', topic: 't', createdAt: 0, createdBy: 'x', status: 'active', version: 3, participants: [] };
+    const fetchMock = vi.fn().mockResolvedValueOnce(mockResp({ result: JSON.stringify(base) }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(casRoom(createClient(ENV), 'A', current => current)).resolves.toEqual(base);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries on a stale Redis write and preserves the newer standing flag', async () => {
+    const base: Room = { code: 'A', topic: 't', createdAt: 0, createdBy: 'x', status: 'active', version: 3, participants: [] };
+    const standing: Room = { ...base, standing: true, version: 4 };
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(mockResp({ result: JSON.stringify(base) }))
+      .mockResolvedValueOnce(mockResp({ result: 0 }))
+      .mockResolvedValueOnce(mockResp({ result: JSON.stringify(standing) }))
+      .mockResolvedValueOnce(mockResp({ result: 1 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(casRoom(createClient(ENV), 'A', current => ({ ...current, topic: 'changed' })))
+      .resolves.toMatchObject({ standing: true, topic: 'changed', version: 5 });
   });
 
   it('retries when mutator throws ConcurrencyError and succeeds on a later attempt', async () => {
@@ -96,7 +125,7 @@ describe('casRoom', () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(mockResp({ result: JSON.stringify(v3) }))    // GET #1
       .mockResolvedValueOnce(mockResp({ result: JSON.stringify(v4) }))    // GET #2
-      .mockResolvedValueOnce(mockResp({ result: 'OK' }));                 // SET
+      .mockResolvedValueOnce(mockResp({ result: 1 }));                 // SET
     vi.stubGlobal('fetch', fetchMock);
     const client = createClient(ENV);
 
@@ -133,7 +162,7 @@ describe('joinRoom', () => {
     const before: Room = { code: 'A', topic: 't', createdAt: 0, createdBy: 'x', status: 'active', version: 1, participants: [] };
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(mockResp({ result: JSON.stringify(before) }))
-      .mockResolvedValueOnce(mockResp({ result: 'OK' }));
+      .mockResolvedValueOnce(mockResp({ result: 1 }));
     vi.stubGlobal('fetch', fetchMock);
 
     const client = createClient(ENV);
@@ -160,7 +189,7 @@ describe('joinRoom', () => {
     };
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(mockResp({ result: JSON.stringify(before) }))
-      .mockResolvedValueOnce(mockResp({ result: 'OK' }));
+      .mockResolvedValueOnce(mockResp({ result: 1 }));
     vi.stubGlobal('fetch', fetchMock);
 
     const client = createClient(ENV);
@@ -182,7 +211,7 @@ describe('joinRoom', () => {
     };
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(mockResp({ result: JSON.stringify(before) }))
-      .mockResolvedValueOnce(mockResp({ result: 'OK' }));
+      .mockResolvedValueOnce(mockResp({ result: 1 }));
     vi.stubGlobal('fetch', fetchMock);
 
     const client = createClient(ENV);
@@ -208,7 +237,7 @@ describe('joinRoom', () => {
     };
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(mockResp({ result: JSON.stringify(before) }))
-      .mockResolvedValueOnce(mockResp({ result: 'OK' }));
+      .mockResolvedValueOnce(mockResp({ result: 1 }));
     vi.stubGlobal('fetch', fetchMock);
 
     const client = createClient(ENV);
@@ -236,7 +265,7 @@ describe('joinRoom', () => {
     };
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(mockResp({ result: JSON.stringify(before) }))
-      .mockResolvedValueOnce(mockResp({ result: 'OK' }));
+      .mockResolvedValueOnce(mockResp({ result: 1 }));
     vi.stubGlobal('fetch', fetchMock);
 
     const client = createClient(ENV);
@@ -258,7 +287,7 @@ describe('joinRoom', () => {
     };
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(mockResp({ result: JSON.stringify(before) }))
-      .mockResolvedValueOnce(mockResp({ result: 'OK' }));
+      .mockResolvedValueOnce(mockResp({ result: 1 }));
     vi.stubGlobal('fetch', fetchMock);
 
     const client = createClient(ENV);
@@ -274,7 +303,7 @@ describe('joinRoom', () => {
     const before: Room = { code: 'A', topic: 't', createdAt: 0, createdBy: 'host', status: 'active', version: 1, participants: [] };
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(mockResp({ result: JSON.stringify(before) }))
-      .mockResolvedValueOnce(mockResp({ result: 'OK' }));
+      .mockResolvedValueOnce(mockResp({ result: 1 }));
     vi.stubGlobal('fetch', fetchMock);
 
     const client = createClient(ENV);
@@ -382,7 +411,7 @@ describe('joinRoom', () => {
       };
       const fetchMock = vi.fn()
         .mockResolvedValueOnce(mockResp({ result: JSON.stringify(before) }))
-        .mockResolvedValueOnce(mockResp({ result: 'OK' }));
+        .mockResolvedValueOnce(mockResp({ result: 1 }));
       vi.stubGlobal('fetch', fetchMock);
 
       const client = createClient(ENV);
@@ -429,7 +458,7 @@ describe('joinRoom', () => {
       };
       const fetchMock = vi.fn()
         .mockResolvedValueOnce(mockResp({ result: JSON.stringify(before) }))
-        .mockResolvedValueOnce(mockResp({ result: 'OK' }));
+        .mockResolvedValueOnce(mockResp({ result: 1 }));
       vi.stubGlobal('fetch', fetchMock);
 
       const client = createClient(ENV);
@@ -455,7 +484,7 @@ describe('joinRoom', () => {
       };
       const fetchMock = vi.fn()
         .mockResolvedValueOnce(mockResp({ result: JSON.stringify(before) }))
-        .mockResolvedValueOnce(mockResp({ result: 'OK' }));
+        .mockResolvedValueOnce(mockResp({ result: 1 }));
       vi.stubGlobal('fetch', fetchMock);
 
       const client = createClient(ENV);
@@ -480,7 +509,7 @@ describe('joinRoom', () => {
       };
       const fetchMock = vi.fn()
         .mockResolvedValueOnce(mockResp({ result: JSON.stringify(before) }))
-        .mockResolvedValueOnce(mockResp({ result: 'OK' }));
+        .mockResolvedValueOnce(mockResp({ result: 1 }));
       vi.stubGlobal('fetch', fetchMock);
 
       const client = createClient(ENV);
@@ -491,5 +520,21 @@ describe('joinRoom', () => {
 
       expect(updated.participants).toHaveLength(3);
     });
+  });
+});
+
+describe('standing room storage', () => {
+  it('persists the flag and refuses to write or index an auto-close plan', async () => {
+    const fake = installFakeRedis();
+    const client = createClient(ENV);
+    const code = 'ABC-DEF-GHJ';
+    await createRoom(client, { code, topic: 'Standing', createdBy: 'Alex', standing: true });
+    const room = await writeRoomAutoClose(client, code, {
+      armedAt: 1, dueAt: 100, graceMinutes: 10, taskCount: 1, messageCount: 0,
+    });
+    expect(room.standing).toBe(true);
+    expect(room.autoClose).toBeUndefined();
+    expect(await listArmedAutoCloseRooms(client)).not.toContain(code);
+    expect(fake.log.some(command => command[0] === 'EVAL')).toBe(false);
   });
 });

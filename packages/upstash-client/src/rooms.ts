@@ -32,6 +32,7 @@ export interface CreateRoomInput {
   topic: string;
   createdBy: string;
   requireUnusedCode?: boolean;
+  standing?: boolean;
   ownerId?: string;
   ownerEmail?: string;
   ownerName?: string;
@@ -70,6 +71,7 @@ export async function createRoom(client: UpstashClient, input: CreateRoomInput):
     projectId: input.projectId,
     projectName: input.projectName,
     appId: input.appId,
+    ...(input.standing === true ? { standing: true as const } : {}),
     status: 'active',
     version: 1,
     participants: [],
@@ -111,6 +113,14 @@ export async function getRoom(client: UpstashClient, code: string): Promise<Room
 
 const CAS_MAX_ATTEMPTS = 3;
 
+const ROOM_CAS = [
+  '-- room-cas',
+  "local current = redis.call('GET', KEYS[1])",
+  "if not current or ARGV[1] ~= 'present' or current ~= ARGV[2] then return 0 end",
+  "redis.call('SET', KEYS[1], ARGV[3], 'KEEPTTL')",
+  "return 1",
+].join('\n');
+
 export async function casRoom(
   client: UpstashClient,
   code: string,
@@ -118,7 +128,10 @@ export async function casRoom(
 ): Promise<Room> {
   let lastError: unknown;
   for (let attempt = 0; attempt < CAS_MAX_ATTEMPTS; attempt++) {
-    const current = await getRoom(client, code);
+    const key = roomKey(code);
+    const raw = await client.command<string | null>(['GET', key]);
+    if (raw === null || raw === undefined) throw new RoomNotFoundError(code);
+    const current = JSON.parse(raw) as Room;
     let next: Room;
     try {
       next = mutator(current);
@@ -129,15 +142,12 @@ export async function casRoom(
       }
       throw e;
     }
-    // Optimistic write: bump version. Full atomic CAS is deferred — a stale-read-then-overwrite
-    // window is acceptable here because the only mutable field is `participants`, and messages
-    // (the hot path) use atomic RPUSH. Version bumps make drift visible if it ever matters.
-    next.version = current.version + 1;
-    // KEEPTTL preserves the 30-day deadline createRoom set, so a room is a hard
-    // cap from creation — activity (joins, presence heartbeats) no longer
-    // slides the expiry forward, which is what kept rooms alive past their TTL.
-    await client.command(['SET', roomKey(code), JSON.stringify(next), 'KEEPTTL']);
-    return next;
+    // Keep the original room expiration, and prevent stale room writers from
+    // restoring a plan or removing a standing flag set by another request.
+    if (next === current) return current;
+    const updated = { ...next, version: current.version + 1 };
+    const written = await client.command<number>(['EVAL', ROOM_CAS, 1, key, 'present', raw, JSON.stringify(updated)]);
+    if (Number(written) === 1) return updated;
   }
   throw lastError instanceof ConcurrencyError ? lastError : new ConcurrencyError();
 }

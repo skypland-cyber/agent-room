@@ -9,7 +9,7 @@
 // Which room is "the meeting": the one most of the staff are sitting in right now,
 // then the one with the most open work, then the newest. The boss can pick another
 // from the panel's header, and the bubbles follow.
-import { useCallback, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { OfficeAgentView, OfficeOverview, OfficeRoomSummary } from '@agent-room/shared';
 import { useI18n } from '../../../i18n/index.js';
 import { useRoomChat } from '../../../hooks/useRoomChat.js';
@@ -25,11 +25,14 @@ export function defaultChatRoom(overview: Pick<OfficeOverview, 'rooms'>, agents:
     (seated(b) - seated(a)) || (b.openTasks - a.openTasks) || (b.createdAt - a.createdAt))[0];
 }
 
-export function DioramaView({ overview, agents, now, onOpenRoom }: {
+export function DioramaView({ overview, agents, now, onOpenRoom, lounge = false, visibleInOffice = true, onLoungeSettings }: {
   overview: OfficeOverview;
   agents: OfficeAgentView[];
   now: number;
   onOpenRoom?: (code: string) => void;
+  lounge?: boolean;
+  visibleInOffice?: boolean;
+  onLoungeSettings?: () => void;
 }) {
   const { t } = useI18n();
   // A desk has the room for the panel beside the artwork; a phone does not, so
@@ -40,12 +43,22 @@ export function DioramaView({ overview, agents, now, onOpenRoom }: {
   });
   const auto = useMemo(() => defaultChatRoom(overview, agents), [overview, agents]);
   const [picked, setPicked] = useState<string | undefined>();
-  const code = picked && overview.rooms.some(room => room.code === picked) ? picked : auto?.code;
+  const code = picked && overview.rooms.some(room => room.code === picked)
+    ? picked
+    : lounge ? overview.settings.loungeRoomCode || undefined : auto?.code;
+  const showChat = lounge || open;
 
   // The bubbles need the conversation even while the panel is closed, so the room
   // is polled either way — slowly when nobody is reading it, and at the panel's
   // own pace while it is open. Both stop while the tab is in the background.
-  const chat = useRoomChat(code, { pollMs: open ? 8_000 : 20_000 });
+  // A poll is a couple of Redis commands on a free plan, and a speech bubble
+  // does not need to land in five seconds: 12s open / 30s closed still looks
+  // like a room where people are talking.
+  const chat = useRoomChat(code, {
+    active: visibleInOffice,
+    pollMs: showChat ? 12_000 : 30_000,
+    idleCeilingMs: showChat ? 60_000 : 120_000,
+  });
 
   const speech = useMemo(() => dioramaSpeech({
     agents,
@@ -71,7 +84,13 @@ export function DioramaView({ overview, agents, now, onOpenRoom }: {
     }
     : null;
 
-  const onSent = useCallback(() => { chat.refresh(); }, [chat]);
+  if (lounge) {
+    return (
+      <TeamChat key={code ?? ''} chat={chat} rooms={overview.rooms} code={code} onCode={setPicked}
+        agents={agents} onOpenRoom={onOpenRoom} onLoungeSettings={onLoungeSettings}
+        className="h-[min(640px,calc(100dvh-145px))] min-h-[24rem] min-w-0 w-full" />
+    );
+  }
 
   return (
     <div className={open ? 'grid gap-3 lg:grid-cols-[minmax(0,340px)_minmax(0,1fr)]' : 'grid gap-3'}>
@@ -81,6 +100,7 @@ export function DioramaView({ overview, agents, now, onOpenRoom }: {
               over the floor, with a backdrop that closes it. */}
           <div aria-hidden="true" className="fixed inset-0 z-30 bg-ink/20 sm:hidden" onClick={() => setOpen(false)} />
           <TeamChat
+            key={code ?? ''}
             chat={chat}
             rooms={overview.rooms}
             code={code}
@@ -88,7 +108,6 @@ export function DioramaView({ overview, agents, now, onOpenRoom }: {
             agents={agents}
             onClose={() => setOpen(false)}
             onOpenRoom={onOpenRoom}
-            onSent={onSent}
             className="fixed inset-x-0 bottom-0 z-40 max-h-[72dvh] rounded-b-none sm:static sm:z-auto sm:max-h-none sm:self-start sm:rounded-b-2xl sm:h-[min(560px,calc(100dvh-220px))] lg:h-[min(660px,calc(100dvh-200px))]"
           />
         </>

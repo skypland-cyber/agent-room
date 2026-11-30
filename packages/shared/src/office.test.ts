@@ -344,6 +344,12 @@ describe('usage and settings', () => {
     expect(usageLevel(5, 0)).toBe('ok');
   });
 
+  it('accepts only a correctly shaped optional lounge room code', () => {
+    expect(normalizeOfficeSettings({}).loungeRoomCode).toBe('');
+    expect(normalizeOfficeSettings({ loungeRoomCode: 'ABC-DEF-GHJ' }).loungeRoomCode).toBe('ABC-DEF-GHJ');
+    expect(normalizeOfficeSettings({ loungeRoomCode: 'invalid' }).loungeRoomCode).toBe('');
+  });
+
   it('rejects nonsensical settings instead of silently zeroing them', () => {
     const settings = normalizeOfficeSettings({ dailyRequestBudget: -5, warnRatio: 4, autoRetryLimit: 100 });
     expect(settings.dailyRequestBudget).toBe(OFFICE_DEFAULT_SETTINGS.dailyRequestBudget);

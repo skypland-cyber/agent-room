@@ -23,7 +23,8 @@ export interface TeamChatProps {
   code?: string;
   onCode: (code: string) => void;
   agents: OfficeAgentView[];
-  onClose: () => void;
+  onClose?: () => void;
+  onLoungeSettings?: () => void;
   onOpenRoom?: (code: string) => void;
   /** Told when a line was posted, so the diorama can refresh its bubbles. */
   onSent?: () => void;
@@ -143,15 +144,17 @@ function Minutes({ digest, loading, lang }: { digest: OfficeRoomDigest | null; l
   );
 }
 
-export function TeamChat({ chat, rooms, code, onCode, agents, onClose, onOpenRoom, onSent, className = '' }: TeamChatProps) {
+export function TeamChat({ chat, rooms, code, onCode, agents, onClose, onOpenRoom, onSent, onLoungeSettings, className = '' }: TeamChatProps) {
   const { t, lang } = useI18n();
   const [tab, setTab] = useState<Tab>('chat');
   const [minutesLoading, setMinutesLoading] = useState(false);
   const [draft, setDraft] = useState('');
   const stream = useRef<HTMLDivElement>(null);
   const stuck = useRef(true);
+  const currentCode = useRef(code);
+  useEffect(() => { currentCode.current = code; return () => { currentCode.current = undefined; }; }, [code]);
 
-  const { room, messages, digest, loading, error, sending, sendError, send, loadDigest, refresh } = chat;
+  const { room, messages, digest, loading, error, sending, sendError, send, loadDigest, refresh, lastSeen } = chat;
 
   // The minutes are read when the tab is opened, and re-read whenever the tab is
   // opened again: the room kept talking while the reader was on the other tab.
@@ -177,21 +180,24 @@ export function TeamChat({ chat, rooms, code, onCode, agents, onClose, onOpenRoo
   // available and simply disabled until the first answer says otherwise.
   const ended = Boolean(room) && room!.status !== 'active';
   const activeRooms = rooms.filter(row => row.status === 'active');
+  const canCompose = room?.status === 'active' && room.code === code && !sending;
+  const chatMembers = room?.participants.filter(person => person.client === 'cc' && !person.muted) ?? [];
 
   const submit = async () => {
     const text = draft.trim();
-    if (!text) return;
+    if (!text || !canCompose || !code) return;
+    const sendingTo = code;
     // Sending is the reader saying something: follow the conversation even if
     // they had scrolled up to read an older line.
     const ok = await send(text);
-    if (ok) {
+    if (ok && currentCode.current === sendingTo) {
       stuck.current = true;
-      setDraft('');
+      setDraft(value => value === draft ? '' : value);
       onSent?.();
       // Follow the line that was just posted, whatever the scroll was doing.
       window.requestAnimationFrame(() => {
         const element = stream.current;
-        if (element) element.scrollTop = element.scrollHeight;
+        if (element && currentCode.current === sendingTo) element.scrollTop = element.scrollHeight;
       });
     }
   };
@@ -211,6 +217,7 @@ export function TeamChat({ chat, rooms, code, onCode, agents, onClose, onOpenRoo
             onChange={event => onCode(event.target.value)}
             className="min-w-0 flex-1 truncate rounded-lg border border-border bg-white px-1.5 py-1 text-[10px] font-semibold text-ink-muted"
           >
+            {!activeRooms.some(row => row.code === code) ? <option value={code ?? ''} disabled>{room?.topic ?? t('chat.selectRoom')}</option> : null}
             {activeRooms.map(row => (
               <option key={row.code} value={row.code}>{row.code} · {row.topic}</option>
             ))}
@@ -218,7 +225,7 @@ export function TeamChat({ chat, rooms, code, onCode, agents, onClose, onOpenRoo
         ) : (
           <span className="min-w-0 flex-1 truncate text-[10px] text-ink-faint">{t('chat.noRoom')}</span>
         )}
-        <button
+        {onClose ? <button
           type="button"
           onClick={onClose}
           aria-label={t('chat.close')}
@@ -226,10 +233,10 @@ export function TeamChat({ chat, rooms, code, onCode, agents, onClose, onOpenRoo
           className="shrink-0 rounded-full border border-border px-2 py-1 text-[10px] font-semibold text-ink-muted transition hover:text-ink"
         >
           {t('chat.close')}
-        </button>
+        </button> : null}
       </header>
 
-      <div className="flex items-center gap-1 border-b border-border-faint px-2 py-1.5">
+      <div className="flex flex-wrap items-center gap-1 border-b border-border-faint px-2 py-1.5">
         {(['chat', 'minutes'] as Tab[]).map(item => (
           <button
             key={item}
@@ -302,6 +309,15 @@ export function TeamChat({ chat, rooms, code, onCode, agents, onClose, onOpenRoo
         </p>
       ) : null}
 
+      {lastSeen !== null ? (
+        <p className="px-3 pb-1 text-[10px] text-ink-faint">{t('chat.lastSeen', { time: clock(lastSeen, lang) })}</p>
+      ) : null}
+      {!room && onLoungeSettings ? (
+        <p className="px-3 pb-2 text-xs text-ink-muted">
+          {t('chat.selectRoomHint')}{' '}
+          <button type="button" className="font-semibold underline" onClick={onLoungeSettings}>{t('chat.configure')}</button>
+        </p>
+      ) : null}
       <form
         className="border-t border-border-faint p-2"
         onSubmit={event => { event.preventDefault(); void submit(); }}
@@ -310,23 +326,37 @@ export function TeamChat({ chat, rooms, code, onCode, agents, onClose, onOpenRoo
         {ended ? (
           <p className="px-1 py-1.5 text-center text-[10px] text-ink-soft">{t('chat.ended')}</p>
         ) : (
-          <div className="flex items-end gap-1.5">
-            <input
-              value={draft}
-              onChange={event => setDraft(event.target.value)}
-              placeholder={t('chat.placeholder')}
-              aria-label={t('chat.placeholder')}
-              maxLength={4000}
-              disabled={!room || sending}
-              className="min-w-0 flex-1 rounded-xl border border-border bg-white px-2.5 py-2 text-[11px] text-ink outline-none placeholder:text-ink-faint focus:border-ink/40 disabled:bg-surface-sunken"
-            />
-            <button
-              type="submit"
-              disabled={!draft.trim() || !room || sending}
-              className="shrink-0 rounded-xl bg-ink px-3 py-2 text-[11px] font-semibold text-white transition hover:bg-ink/90 disabled:opacity-40"
-            >
-              {sending ? t('chat.sending') : t('chat.send')}
-            </button>
+          <div className="grid min-w-0 gap-1.5">
+            {chatMembers.length > 0 ? (
+              <div className="flex flex-wrap gap-1" aria-label={t('chat.mentions')}>
+                {chatMembers.map(person => (
+                  <button key={person.name} type="button" disabled={!canCompose}
+                    className="max-w-full truncate rounded-full border border-border px-2 py-1 text-[10px] text-ink-muted disabled:opacity-40"
+                    onClick={() => setDraft(value => {
+                      const mention = `@${person.name} `;
+                      return (`${value.trimEnd()}${value.trim() ? ' ' : ''}${mention}`).slice(0, 4000);
+                    })}>@{person.name}</button>
+                ))}
+              </div>
+            ) : null}
+            <div className="flex min-w-0 items-end gap-1.5">
+              <input
+                value={draft}
+                onChange={event => setDraft(event.target.value)}
+                placeholder={t('chat.placeholder')}
+                aria-label={t('chat.placeholder')}
+                maxLength={4000}
+                disabled={!canCompose}
+                className="min-w-0 flex-1 rounded-xl border border-border bg-white px-2.5 py-2 text-[11px] text-ink outline-none placeholder:text-ink-faint focus:border-ink/40 disabled:bg-surface-sunken"
+              />
+              <button
+                type="submit"
+                disabled={!draft.trim() || !canCompose}
+                className="shrink-0 rounded-xl bg-ink px-3 py-2 text-[11px] font-semibold text-white transition hover:bg-ink/90 disabled:opacity-40"
+              >
+                {sending ? t('chat.sending') : t('chat.send')}
+              </button>
+            </div>
           </div>
         )}
       </form>

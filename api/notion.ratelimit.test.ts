@@ -58,7 +58,7 @@ const SEEDS: Seed[] = [
     updated: '2026-11-20T03:00:00.000Z',
     source: '회의',
     importance: '상',
-    key: 'C3S-8A4-U73:decision',
+    key: 'ABC-DEF-GHM:decision',
   },
   {
     title: '크몽 수수료 등급 규칙',
@@ -81,7 +81,7 @@ const SEEDS: Seed[] = [
     updated: '2026-11-25T11:00:00.000Z',
     source: '회의',
     importance: '상',
-    key: 'AEM-6BT-B3P:decision:1',
+    key: 'ABC-DEF-GHJ:decision:1',
   },
   {
     title: 'Notion 무료 블록 한도',
@@ -194,7 +194,7 @@ function row(seed: Seed): Record<string, unknown> {
     '내용': rich(seed.content),
     '키워드': rich(seed.keywords),
     '출처': { select: { name: seed.source ?? '회의' } },
-    '출처 참조': rich(seed.key ? 'C3S-8A4-U73' : ''),
+    '출처 참조': rich(seed.key ? 'ABC-DEF-GHM' : ''),
     '검증': { select: { name: '확인됨' } },
     '작성': { select: { name: 'Codex' } },
     '키': rich(seed.key ?? ''),
@@ -428,7 +428,7 @@ describe('knowledge get', () => {
   });
 
   it('finds a page by its 키 and by its title', async () => {
-    const byKey = await getKnowledge(context(client()), { key: 'C3S-8A4-U73:decision' });
+    const byKey = await getKnowledge(context(client()), { key: 'ABC-DEF-GHM:decision' });
     expect(byKey.page.title).toBe('프린트 상패 단가');
 
     const byTitle = await getKnowledge(context(client()), { 제목: '크몽 수수료' });

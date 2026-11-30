@@ -1,5 +1,5 @@
 // Join an existing room as "Bot" from outside the browser, then send a hello.
-// Usage: CODE=AWZ-BFH-Q22 npx tsx scripts/join-as-bot.ts
+// Usage: CODE=ABC-DEF-GHJ npx tsx scripts/join-as-bot.ts
 
 import {
   createClient,

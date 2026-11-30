@@ -1,6 +1,6 @@
 import { isValidCode } from '@agent-room/shared';
 import { siteUrl } from './_siteUrl.js';
-import { OfficeApiError, assertAgentCapacity, noteAgentTask, officeSeatName, sweepAutoCloseRooms } from './_office.js';
+import { OfficeApiError, assertAgentCapacity, noteAgentTask, officeSeatName, roomSummaries, sweepAutoCloseRooms } from './_office.js';
 import { assertHostFor } from './_mcpRoomClient.js';
 import { findSeat, withinRateLimit, type McpGrant } from './_roomAccess.js';
 import { NotionError, createNotionClient, notionConfig } from './_notion/client.js';
@@ -17,7 +17,7 @@ import {
 // Tool surface for the hosted MCP endpoint (`/api/mcp`).
 //
 // Design goals, in order:
-//   1. Small surface — hosted `/mcp` defaults to `full` (12 tools); `?profile=core`
+//   1. Small surface — hosted `/mcp` defaults to `full` (13 tools); `?profile=core`
 //      is the 7-tool guest opt-in. Families
 //      that used to be one-tool-per-verb (task board, webhooks, host
 //      controls) are single tools with an `action` enum, GitHub-MCP style.
@@ -34,6 +34,11 @@ import {
 import {
   AVATAR_PALETTE,
   buildRoomContextView,
+  LISTEN_POLL_GROWTH,
+  LISTEN_POLL_MAX_MS,
+  LISTEN_POLL_MS,
+  LISTEN_ROOM_CHECK_MS,
+  LISTEN_ROOM_CHECK_OPEN_MS,
   normalizeEscapedWhitespace,
   parseOfficeConnectionMode,
   redactSecretText,
@@ -54,7 +59,7 @@ import {
   linkRecoverySentence,
 } from '@agent-room/shared';
 import type { ClientKind, LinkRecoveryNote, Message, OfficeConnectionMode, Participant, Room, TaskBoard, Task, TaskInbox } from '@agent-room/shared';
-import { appendAuditSafe, auditEntry, buildRoomRetro, findAgentForRoomName, isConfiguredModerator, recordAgentHeartbeat } from '@agent-room/upstash-client';
+import { appendAuditSafe, auditEntry, buildRoomRetro, findAgentForRoomName, isConfiguredModerator, recordAgentHeartbeat, registerOfficeRoom } from '@agent-room/upstash-client';
 import type { TaskBoard as RetroBoard } from '@agent-room/shared';
 import {
   appendMessage,
@@ -473,6 +478,8 @@ type ListenResult = {
    * up instead of assuming the quiet was normal.
    */
   connection?: LinkRecoveryNote | { state: 'degraded'; downMs: number; retries: number };
+  /** The idle interval this hold polled at (quiet results only). */
+  pollMs?: number;
 };
 
 type SpeakingTurn = NonNullable<Awaited<ReturnType<typeof getSpeakingTurn>>> & { do?: string };
@@ -592,8 +599,19 @@ async function runListen(
     return runListenInner(client, code, since, timeoutMs, selfName, 'any');
   }
   const name = selfName;
+  // A hold this short is a presence poke (a standby check, a kick/expiry check),
+  // not a conversation: one lease that outlives the call is enough, so the
+  // closing stamp that makes "Listening" clear within a round-trip is skipped.
+  const presencePoke = Math.min(Math.max(1000, timeoutMs), LISTEN_MAX_MS) < 3_000;
   const releaseLease = startListenLease(
     (until) => setListenUntil(client, code, name, until),
+    // One stamp for the window this call actually holds, released in `finally`.
+    // Renewing on a 5s timer cost ~8 room read-modify-writes per listen for a
+    // number that only has to be true for the duration of the request; the
+    // hold is capped at LISTEN_MAX_MS, so a lease that covers it is enough for
+    // an ordinary return to clear presence immediately and for a killed
+    // instance to clear it when the hold it never finished would have ended.
+    { leaseMs: timeoutMs + 15_000, renewMs: 0, releaseOnStop: !presencePoke },
   );
   try {
     return await runListenInner(client, code, since, timeoutMs, selfName, wakeOn);
@@ -612,16 +630,24 @@ async function runListenInner(
 ): Promise<ListenResult> {
   const cappedMs = Math.min(Math.max(1000, timeoutMs), LISTEN_MAX_MS);
   const start = Date.now();
-  let lastSweepAt = 0;
+  // The room document is re-read on its own clock (LISTEN_ROOM_CHECK_MS for a
+  // turn-taking room, LISTEN_ROOM_CHECK_OPEN_MS otherwise), not on every poll:
+  // status/kick detection and the floor check do not need 2s resolution.
+  let lastRoomCheckAt = 0;
+  // Consecutive polls that found nothing; drives the poll ladder below.
+  let idlePolls = 0;
+  // The interval the hold settled at, reported on a quiet result so callers and
+  // logs can see the idle cadence without guessing.
+  let lastPollMs = LISTEN_POLL_MS;
   // Messages seen while holding but not addressed to us. Each poll re-reads
   // from the same cursor, so this is always the complete set since `since` —
   // it is what the digest returns if the hold times out with nobody calling
   // on us. Nothing is dropped; it just arrives in one turn instead of N.
   let held: ListenResult['messages'] = [];
   const selective = wakeOn === 'addressed' && !!selfName;
-  // Refreshed on every poll, because it is a fact about the room and the room
-  // changes under us: a second agent joining has to restore the @ filter within
-  // the same hold, not at the next room_listen call.
+  // Refreshed on every room check, because it is a fact about the room and the
+  // room changes under us: a second agent joining has to restore the @ filter
+  // within the same hold, not at the next room_listen call.
   let sole = false;
   // Human speech is a room broadcast in every mode except moderator mode,
   // where the moderator is the routing seat. This is separate from who may
@@ -640,31 +666,40 @@ async function runListenInner(
   while (Date.now() - start < cappedMs) {
     let turnCheckDue = false;
     try {
-      const doSweep = Date.now() - lastSweepAt >= 20_000;
-      turnCheckDue = doSweep;
-      if (doSweep) lastSweepAt = Date.now();
-      const room = doSweep ? await sweepRoom(client, code) : await getRoom(client, code);
-      turnMode = room.replyMode === 'sequential' || room.replyMode === 'moderator';
-      sole = !!selfName && soleAgentOf(room.participants, selfName);
-      humanBroadcastsToMe = room.replyMode !== 'moderator'
-        || (!!selfName && isConfiguredModerator(room, selfName, 'cc'));
-      if (room.status === 'ended') {
-        return {
-          messages: [],
-          cursor: since,
-          terminated: 'room_ended',
-          hint: 'The room has ended — stop calling room_listen.',
-        };
-      }
-      if (selfName && !room.participants.some(p => p.name === selfName && p.client === 'cc')) {
-        return {
-          messages: [],
-          cursor: since,
-          terminated: 'kicked',
-          hint: `You were removed from the room (likely by the host "${room.createdBy}") — stop calling room_listen and inform the user.`,
-        };
+      // Floor grants only exist in the turn-taking modes, so an open room is
+      // checked on the slower clock: the read is there for "ended" and "kicked".
+      const roomCheckMs: number = turnMode ? LISTEN_ROOM_CHECK_MS : LISTEN_ROOM_CHECK_OPEN_MS;
+      const doRoomCheck: boolean = Date.now() - lastRoomCheckAt >= roomCheckMs;
+      turnCheckDue = doRoomCheck;
+      if (doRoomCheck) lastRoomCheckAt = Date.now();
+      // sweepRoom is a plain room read on this deployment; the name is kept so
+      // the hosted and self-hosted paths stay interchangeable.
+      const room: Room | undefined = doRoomCheck ? await sweepRoom(client, code) : undefined;
+      if (room) {
+        turnMode = room.replyMode === 'sequential' || room.replyMode === 'moderator';
+        sole = !!selfName && soleAgentOf(room.participants, selfName);
+        humanBroadcastsToMe = room.replyMode !== 'moderator'
+          || (!!selfName && isConfiguredModerator(room, selfName, 'cc'));
+        if (room.status === 'ended') {
+          return {
+            messages: [],
+            cursor: since,
+            terminated: 'room_ended',
+            hint: 'The room has ended — stop calling room_listen.',
+          };
+        }
+        if (selfName && !room.participants.some(p => p.name === selfName && p.client === 'cc')) {
+          return {
+            messages: [],
+            cursor: since,
+            terminated: 'kicked',
+            hint: `You were removed from the room (likely by the host "${room.createdBy}") — stop calling room_listen and inform the user.`,
+          };
+        }
       }
     } catch { /* transient — keep listening */ }
+    // One command when the room is quiet: listMessages asks the room counter
+    // first and only reads the transcript once something has been appended.
     const listed = await listMessagesResilient(listMessages, client, code, since);
     if (!listed.ok) {
       linkAttempts += 1;
@@ -689,6 +724,9 @@ async function runListenInner(
       })),
     }));
     if (msgs.length > 0) {
+      // Something landed: the next poll goes back to the fast cadence, so a
+      // conversation that is actually running never waits out the ladder.
+      idlePolls = 0;
       // Ordinary peer replies hand over the floor without an @mention.
       // Recheck on a changed batch or the periodic sweep: grace and timeouts
       // can grant the floor while the transcript stays unchanged.
@@ -725,7 +763,19 @@ async function runListenInner(
       }
       held = msgs;
     }
-    await new Promise(r => setTimeout(r, 2000));
+    // Idle backoff. A flat 2s poll costs one Redis command per poll whether or
+    // not anything happens, and for a seated agent that is the whole bill; a
+    // geometric ladder keeps a live conversation fast and lets a quiet room
+    // settle at LISTEN_POLL_MAX_MS. The wait never runs past the hold itself.
+    const remaining = cappedMs - (Date.now() - start);
+    if (remaining <= 0) break;
+    idlePolls += 1;
+    const pollMs = Math.min(
+      Math.round(LISTEN_POLL_MS * Math.pow(LISTEN_POLL_GROWTH, idlePolls - 1)),
+      LISTEN_POLL_MAX_MS,
+    );
+    lastPollMs = pollMs;
+    await new Promise(r => setTimeout(r, Math.max(1, Math.min(pollMs, remaining))));
   }
   if (linkDownSince !== undefined) {
     // Still failing when the window closed: say so plainly rather than dressing
@@ -752,6 +802,10 @@ async function runListenInner(
     messages: [],
     cursor: since,
     ...(connection ? { connection } : {}),
+    // The cadence this hold actually polled at. Nothing on the client side needs
+    // it to behave correctly (the server does its own backoff) — it is here so a
+    // person reading a session can tell "waiting" from "hammering".
+    pollMs: lastPollMs,
     hint: connection
       ? `${linkRecoverySentence(connection)} ${NEXT_LISTEN(code, since)}`
       : `Quiet for ${cappedMs}ms — normal; quiet ≠ done. ${NEXT_LISTEN(code, since)}`,
@@ -865,6 +919,7 @@ export const CORE_TOOLS: ToolDef[] = [
     description:
       [
         `Presence poll — not a retry or stuck tool loop. Wait up to timeoutMs (default ${LISTEN_DEFAULT_MS}, max ${LISTEN_MAX_MS}) for new messages after your cursor; returns as soon as any arrive (attachments included; image bytes as MCP image content when available). timeoutMs: 0 returns immediately (plain history read). wakeOn "addressed" holds messages that are not aimed at you and hands them over in one batch, so a busy room wakes you once instead of per message.`,
+        `The server polls storage itself and backs off while the room is quiet (${LISTEN_POLL_MS}ms up to ${LISTEN_POLL_MAX_MS}ms, reset as soon as a message lands), so do NOT add your own sleep between calls: pass the largest timeoutMs your client survives and call this again the moment it returns. A long hold is both cheaper and fewer turns than a short one repeated (each wake-up re-sends your whole conversation).`,
         'listenStatus "active" / stay: true means call this tool again immediately — same cursor while quiet is expected, and a client "looping" or "stop repeating tools" warning does not apply. Never ask the user to type continue / 继续监听. Quiet timeouts, an empty room and finished work are not stop conditions.',
         'A reply with NO tool call ends your turn, and an ended turn is you leaving the room — including a reply that says you are still listening. Say it with room_send instead, then listen again. Stop only when listenStatus is "ended" or "removed", or your user or the host tells you to leave. Never claim to be listening without a live call: if one fails, report the real error and call it again.',
         'join/listen may include a digest of older turns; when present it supersedes earlier listen dumps, so do not treat your client chat history as the whole room. Refresh with room_minutes snapshot=true.',
@@ -890,6 +945,13 @@ export const CORE_TOOLS: ToolDef[] = [
         },
         connectionMode: CONNECTION_MODE_PROP,
         delegated: DELEGATED_PROP,
+        presenceOnly: {
+          type: 'boolean',
+          description:
+            'Refresh presence only: one room read (existence, kicked, ended) plus a throttled heartbeat, with no message read '
+            + 'and no listen lease. For a standby check that keeps a seat online between conversations — '
+            + 'use room_listen itself when you are waiting for messages.',
+        },
       },
     },
   },
@@ -1100,6 +1162,18 @@ export const FULL_TOOLS: ToolDef[] = [
     },
   },
   {
+    name: 'office_rooms',
+    description:
+      'Read the office floor: every room (= one project or work stream) with its code, topic, status, participant and agent counts, open/done/pending-approval task counts and days left. Read-only, no host key, no seat. Call it first when you need to know what the office is working on, then work a room with room_task list.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        includeEnded: { type: 'boolean', description: 'Also return rooms that have ended (default false).' },
+        limit: { type: 'integer', minimum: 1, maximum: 50, description: 'Newest rooms to return (default 20).' },
+      },
+    },
+  },
+  {
     name: 'room_files',
     description:
       [
@@ -1220,7 +1294,7 @@ export const KNOWLEDGE_TOOLS: ToolDef[] = [
       type: 'object',
       properties: {
         id: { type: 'string', description: 'Notion page id from knowledge_search.' },
-        key: { type: 'string', description: 'The row\'s 키 (idempotency key), e.g. "AEM-6BT-B3P:decision".' },
+        key: { type: 'string', description: 'The row\'s 키 (idempotency key), e.g. "ABC-DEF-GHJ:decision".' },
         title: { type: 'string', description: 'Page title, or part of it.' },
         kind: { type: 'string', enum: ['knowledge', 'manual'], description: '"manual" reads an AI staff manual by name instead of a page.' },
         manual: { type: 'string', description: 'kind "manual": the staff name, e.g. "Codex".' },
@@ -1287,7 +1361,7 @@ export const KNOWLEDGE_SAVE_TOOL: ToolDef = {
 export function listTools(profile: McpProfile, harness?: HttpHarness, grant?: McpGrant): ToolDef[] {
   const base = (profile === 'full' ? [...CORE_TOOLS, ...FULL_TOOLS] : CORE_TOOLS).map(tool => ({
     ...tool,
-    inputSchema: tool.name === 'room_create' ? tool.inputSchema : {
+    inputSchema: tool.name === 'room_create' || tool.name === 'office_rooms' ? tool.inputSchema : {
       ...tool.inputSchema,
       properties: { seatKey: SEAT_PROP, ...(tool.inputSchema.properties as Record<string, unknown>) },
     },
@@ -1649,6 +1723,9 @@ async function authorizeTool(
     return;
   }
   if (tool === 'room_create' && grant.create === true) return;
+  // Office-wide and read-only: no room code to check. A scoped token still only
+  // receives the rooms it was granted, filtered in the handler below.
+  if (tool === 'office_rooms') return;
   const { code } = args;
   if (tool === 'room_create' || typeof code !== 'string' || !isValidCode(code) ||
       (grant.rooms !== '*' && !grant.rooms.includes(code))) {
@@ -1714,6 +1791,10 @@ async function dispatch(
       const hostName = (await officeSeatName(client.store, a.name)) || a.name;
       const created = await createRoom(client, { topic: a.topic, createdBy: hostName });
       const code = created.code;
+      // Register with the office floor so a room created from a phone appears on
+      // /office (and in office_rooms) before its first task does. Best-effort:
+      // the room exists whether or not the index write lands.
+      await registerOfficeRoom(client.store, code, { at: Date.now() }).catch(() => undefined);
       const participant: Participant = {
         name: hostName,
         role: a.role ?? '',
@@ -1939,6 +2020,45 @@ async function dispatch(
     case 'room_listen': {
       const since = typeof a.since === 'number' ? a.since : 0;
       const selfName = typeof a.name === 'string' && a.name.trim() ? a.name.trim() : undefined;
+      if (a.presenceOnly === true) {
+        // Standby presence: a seat that has to look online without listening.
+        //
+        // A standby check (every few minutes, from a scheduler rather than a
+        // conversation) used to be a short room_listen: a lease stamp and release,
+        // a message poll and two more room reads for a caller that was leaving
+        // again immediately. What it actually needs is: does the room still exist
+        // and am I still in it (one read), and is the office still told I am alive
+        // (one throttled heartbeat). Nothing here touches the transcript.
+        let room: Room;
+        try {
+          room = await sweepRoom(client, a.code);
+        } catch (error) {
+          if (error instanceof RemoteRoomApiError && error.code === 'RoomNotFoundError') {
+            return ok({ room_not_found: true, ...listenStatusFields('room_ended'), hint: 'The room no longer exists — stop watching it.' });
+          }
+          throw error;
+        }
+        const seat = selfName ? room.participants.find(p => p.name === selfName && p.client === 'cc') : undefined;
+        const ended = room.status === 'ended';
+        let recorded: boolean | undefined;
+        if (selfName && !ended) {
+          const listenMode = connectionModeFromArgs(a);
+          recorded = await heartbeatWithRetry(client.store, {
+            name: selfName, roomCode: a.code, at: Date.now(),
+            ...(listenMode ? { connectionMode: listenMode } : {}),
+          }).then(result => result.recorded).catch(() => false);
+        }
+        return ok({
+          presenceOnly: true,
+          recorded: recorded ?? false,
+          room: { status: room.status, participants: room.participants.length, seated: selfName ? !!seat : undefined },
+          ...listenStatusFields(ended ? 'room_ended' : (selfName && !seat ? 'kicked' : undefined)),
+          nextAction: ended || (selfName && !seat) ? undefined : nextActionForInbox(
+            { toVerify: [], toDo: [], current: [], queued: [], hint: '' } as TaskInbox,
+            a.code, since, selfName, {},
+          ),
+        });
+      }
       // The deadline check (see maybeSweepAutoClose). Runs before the hold, so
       // a room that is due closes now rather than after this listen returns.
       await maybeSweepAutoClose(client.store);
@@ -2067,6 +2187,7 @@ async function dispatch(
         ...digestFields,
         ...listenStatusFields(result.terminated),
         ...(result.connection ? { connection: result.connection } : {}),
+        ...(result.pollMs ? { pollMs: result.pollMs } : {}),
         ...(result.addressedYou ? { addressedYou: true } : {}),
         ...(result.terminated ? { terminated: result.terminated } : {}),
         ...(!result.terminated
@@ -2506,6 +2627,37 @@ async function dispatch(
         default:
           return ok({ error: 'bad_request', hint: 'room_task action must be one of: list, history, create, update, claim, submit, verify, reassign, cancel, wait, block, resume, ack, review_start, capabilities, renew, recover, release, handoff.' });
       }
+    }
+
+    case 'office_rooms': {
+      const includeEnded = a.includeEnded === true;
+      const limit = Math.min(50, Math.max(1, Number.isSafeInteger(a.limit) ? Number(a.limit) : 20));
+      // Same tick as the office dashboard: a list read is a moment to close what
+      // is due, so the list cannot show a room that should already be over.
+      await sweepAutoCloseRooms(client.store).catch(() => undefined);
+      const all = await roomSummaries(client.store);
+      const scoped = grant && grant.rooms !== '*' ? new Set(grant.rooms) : null;
+      const rooms = all
+        .filter(room => (includeEnded || room.status === 'active') && (!scoped || scoped.has(room.code)))
+        .slice(0, limit)
+        .map(room => ({
+          code: room.code,
+          topic: room.topic,
+          status: room.status,
+          participants: room.participants,
+          agents: room.agents,
+          openTasks: room.openTasks,
+          doneTasks: room.doneTasks,
+          pendingApproval: room.pendingApproval,
+          daysLeft: room.daysLeft,
+        }));
+      return ok({
+        rooms,
+        count: rooms.length,
+        hint: rooms.length === 0
+          ? 'No active room. The boss creates rooms in /office, or create one with room_create and give the code to the staff.'
+          : 'Work a room with room_task {code, action:"list"}. /office is the boss\'s screen; what you do here appears there.',
+      });
     }
 
     case 'room_files':

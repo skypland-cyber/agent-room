@@ -31,6 +31,7 @@ import {
   readHeartbeat,
   readUsage,
   recordAgentHeartbeat,
+  HEARTBEAT_THROTTLE_MS,
   registerOfficeRoom,
   listOfficeRooms,
   saveOfficeSettings,
@@ -86,10 +87,14 @@ describe('AI staff', () => {
     const roster = (await listAgents(client))[0]!;
     expect(roster.lastHeartbeatAt).toBe(now);
     expect(roster.lastHeartbeatRoom).toBe('AAA-111-222');
-    const later = await recordAgentHeartbeat(client, { name: 'Qwen', roomCode: 'BBB-111-222', at: now + 31_000 });
+    // The window is the stamp's own throttle, so the next write is one throttle
+    // later — not one poll later.
+    const later = await recordAgentHeartbeat(client, {
+      name: 'Qwen', roomCode: 'BBB-111-222', at: now + HEARTBEAT_THROTTLE_MS + 1_000,
+    });
     expect(later.recorded).toBe(true);
     expect((await listHeartbeats(client, ['qwen'])).qwen?.roomCode).toBe('BBB-111-222');
-    expect((await readHeartbeat(client, 'Qwen'))?.at).toBe(now + 31_000);
+    expect((await readHeartbeat(client, 'Qwen'))?.at).toBe(now + HEARTBEAT_THROTTLE_MS + 1_000);
   });
 
   it('records who is driving the seat, defaulting to an outside client', async () => {
@@ -121,14 +126,14 @@ describe('AI staff', () => {
   // and drew a working agent as offline.
   it('folds a room name onto the roster entry it belongs to', async () => {
     const gemini = await upsertAgent(client, { name: 'Gemini', role: 'Research' }, 'owner', now);
-    const recorded = await recordAgentHeartbeat(client, { name: 'Gemini (2)', roomCode: 'AEM-6BT-B3P', at: now });
+    const recorded = await recordAgentHeartbeat(client, { name: 'Gemini (2)', roomCode: 'ABC-DEF-GHJ', at: now });
     expect(recorded).toEqual({ recorded: true, agentId: gemini.id });
     // The dashboard reads the roster name; the seat polls under the room name.
-    expect((await listHeartbeats(client, ['Gemini'])).gemini?.roomCode).toBe('AEM-6BT-B3P');
+    expect((await listHeartbeats(client, ['Gemini'])).gemini?.roomCode).toBe('ABC-DEF-GHJ');
     expect((await readHeartbeat(client, 'Gemini (2)'))?.at).toBe(now);
     const roster = (await listAgents(client))[0]!;
     expect(roster.lastHeartbeatAt).toBe(now);
-    expect(roster.lastHeartbeatRoom).toBe('AEM-6BT-B3P');
+    expect(roster.lastHeartbeatRoom).toBe('ABC-DEF-GHJ');
     // Still one write per window: the decorated name's own key carries the throttle.
     expect((await recordAgentHeartbeat(client, { name: 'Gemini (2)', at: now + 5_000 })).recorded).toBe(false);
   });

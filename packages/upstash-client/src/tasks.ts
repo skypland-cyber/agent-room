@@ -360,8 +360,11 @@ async function casTaskBoard(
  * Repair historical unassigned reviews, offline reviewers and ended
  * executions. A stable board costs one board read and one room read, no write.
  */
-export async function reconcileTaskReviews(client: UpstashClient, code: string): Promise<TaskBoard | null> {
-  const board = await getTaskBoard(client, code);
+export async function reconcileTaskReviews(client: UpstashClient, code: string, snapshot?: TaskBoard | null): Promise<TaskBoard | null> {
+  // `snapshot` lets a caller that already read the board hand it over instead of
+  // paying for the same GET twice; the dashboard's read path reads it once for
+  // all three readers of the board.
+  const board = snapshot === undefined ? await getTaskBoard(client, code) : snapshot;
   if (!board) return null;
   const roster = parseRoster(await client.command<string | null>(['GET', `room:${code}`]));
   if (applyTaskPolicy(board, board, roster, Date.now()) === board) return board;

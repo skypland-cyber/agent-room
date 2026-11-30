@@ -17,10 +17,13 @@ import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { generateCode, isValidCode } from '@agent-room/shared';
 import type { ClientKind, Message, OfficeChatMessage, OfficeRoomChat, Task, TaskBoard } from '@agent-room/shared';
 import {
+  DailyCheckCorruptError,
+  DailyCheckStaleError,
   OfficeInputError,
   archiveMatches,
   archiveSnippet,
   buildRoomDigest,
+  dailyCheckCounts,
   filterAudit,
   kstDay,
   normalizeAgentInput,
@@ -81,9 +84,10 @@ const WRITE_ACTIONS = new Set([
   'projects.guideline.add', 'projects.guideline.update', 'projects.guideline.delete', 'projects.link',
   'tasks.pause', 'tasks.resume', 'tasks.abort', 'tasks.approve', 'tasks.reject', 'tasks.retry', 'tasks.qa', 'tasks.requestApproval',
   'archives.capture', 'archives.delete',
-  'rooms.end', 'rooms.delete', 'rooms.handoff', 'rooms.say',
+  'rooms.end', 'rooms.delete', 'rooms.handoff', 'rooms.say', 'rooms.setStanding',
   'templates.save', 'templates.delete', 'templates.apply',
   'settings.save',
+  'dailyCheck.save',
   'backup.restore',
   // 쇼핑 콘텐츠 제작팀: starting, editing and approving a short changes the queue.
   'shorts.create', 'shorts.update', 'shorts.approve', 'shorts.publish', 'shorts.stats', 'shorts.delete',
@@ -522,12 +526,20 @@ async function handleTasks(store: ReturnType<typeof officeStore>, action: string
 async function handleRooms(store: ReturnType<typeof officeStore>, action: string, body: Record<string, unknown>, res: VercelResponse): Promise<void> {
   if (action === 'rooms.chat') { await handleRoomChat(store, body, res); return; }
   if (action === 'rooms.say') { await handleRoomSay(store, body, res); return; }
-  if (action !== 'rooms.end' && action !== 'rooms.delete' && action !== 'rooms.handoff') {
+  if (action !== 'rooms.end' && action !== 'rooms.delete' && action !== 'rooms.handoff' && action !== 'rooms.setStanding') {
     throw new OfficeApiError(`Unknown rooms action ${action}.`, 400, 'bad_request');
   }
   const code = requireCode(body);
   const room = await office.getRoom(store, code).catch(() => undefined);
   if (!room) throw new OfficeApiError(`No room ${code} (rooms expire 30 days after creation).`, 404, 'room_not_found');
+  if (action === 'rooms.setStanding') {
+    const updated = await office.setRoomStanding(store, code);
+    if (updated.status !== 'active') throw new OfficeApiError('The room has already ended.', 409, 'room_ended');
+    await invalidateOfficeOverview(store);
+    await audit(store, OWNER, 'room.standing_enabled', { roomCode: code });
+    send(res, 200, { code, standing: updated.standing });
+    return;
+  }
   if (action === 'rooms.handoff') {
     // The successor is opened, the open cards are recreated with their ids, the
     // note explains where they came from, and the source is archived. Ending
@@ -615,24 +627,24 @@ function chatMessage(message: Message): OfficeChatMessage {
  */
 async function handleRoomChat(store: ReturnType<typeof officeStore>, body: Record<string, unknown>, res: VercelResponse): Promise<void> {
   const code = requireCode(body);
-  const room = await office.getRoom(store, code);
   const total = await office.getMessageTotalCount(store, code);
   const since = num(body.since);
-
-  let messages: Message[];
-  let reset = false;
-  if (total === null) {
-    // A room old enough to predate the counter: its length is the only cursor.
-    const all = await office.listMessages(store, code, 0);
-    reset = since !== undefined;
-    messages = all.slice(-ROOM_CHAT_TAIL);
-  } else if (since !== undefined && since >= 0 && since <= total && total - since <= ROOM_CHAT_MAX_CATCHUP) {
-    messages = since === total ? [] : await office.listMessages(store, code, since);
-  } else {
-    // First read, or a poll that fell too far behind to be a conversation.
-    reset = since !== undefined;
-    messages = await office.listMessages(store, code, Math.max(0, total - ROOM_CHAT_TAIL));
+  // The counter expires no later than its room and is removed together with
+  // it on delete. Full reads still refresh room status and the roster.
+  if (total !== null && since === total && !bool(body.digest) && !bool(body.full)) {
+    send(res, 200, { unchanged: true, messages: [], total });
+    return;
   }
+  const room = await office.getRoom(store, code);
+
+  const window = total === null ? null : since === total ? { total, reset: false, messages: [] } : await office.readRoomChatWindow(
+    store, code, since, ROOM_CHAT_TAIL, ROOM_CHAT_MAX_CATCHUP,
+  );
+  // Legacy rooms have no absolute cursor. Read a tail and reset each update,
+  // retaining the existing behavior for data written before the counter.
+  const messages = window?.messages ?? (await office.listMessages(store, code, 0)).slice(-ROOM_CHAT_TAIL);
+  const reset = window?.reset ?? since !== undefined;
+  const cursor = window?.total ?? messages.length;
 
   const payload: OfficeRoomChat = {
     room: {
@@ -652,19 +664,19 @@ async function handleRoomChat(store: ReturnType<typeof officeStore>, body: Recor
       })),
     },
     messages: messages.map(chatMessage),
-    total: total ?? (since ?? 0) + messages.length,
+    total: cursor,
     ...(reset ? { reset: true } : {}),
   };
 
   if (bool(body.digest)) {
     // The minutes read the last stretch of the same conversation, not the poll's
     // window: a decision from this morning still belongs in today's minutes.
-    const floor = total === null ? 0 : Math.max(0, total - ROOM_DIGEST_WINDOW);
-    const window = total !== null && floor === 0 && messages.length >= Math.max(0, (total ?? 0) - ROOM_CHAT_TAIL)
+    const floor = window ? Math.max(0, window.total - ROOM_DIGEST_WINDOW) : 0;
+    const digestMessages = window && floor === 0 && messages.length === window.total
       ? [...messages]
       : await office.listMessages(store, code, floor);
     const board = await office.getTaskBoard(store, code).catch(() => null);
-    payload.digest = buildRoomDigest({ messages: window, tasks: board?.tasks ?? [] });
+    payload.digest = buildRoomDigest({ messages: digestMessages, tasks: board?.tasks ?? [] });
   }
 
   send(res, 200, payload);
@@ -1000,6 +1012,75 @@ async function handleUsage(store: ReturnType<typeof officeStore>, res: VercelRes
   });
 }
 
+/**
+ * The daily check: what runs every day, and what is due soon.
+ *
+ * `get` reads one Redis key (plus the usage counter) — the tab asks once when it
+ * opens and never polls this, so the cheapest possible read is the right one.
+ * `save` accepts either the whole row list (`items`) or one row's change
+ * (`patch`), because the two callers differ: the dashboard toggles a box, the
+ * assistant syncs the result of a run it just finished.
+ */
+async function handleDailyCheck(
+  store: ReturnType<typeof officeStore>,
+  action: string,
+  body: Record<string, unknown>,
+  res: VercelResponse,
+): Promise<void> {
+  if (action === 'dailyCheck.get') {
+    send(res, 200, { dailyCheck: await office.getDailyCheck(store) });
+    return;
+  }
+  if (action !== 'dailyCheck.save') {
+    throw new OfficeApiError(`Unknown dailyCheck action ${action}.`, 400, 'bad_request');
+  }
+  const hasItems = Array.isArray(body.items);
+  const hasPatch = body.patch !== undefined && body.patch !== null;
+  const hasMemo = body.memo !== undefined;
+  if (!hasItems && !hasPatch && !hasMemo) {
+    throw new OfficeInputError('Send `items`, `patch` or `memo` to change the daily check.', 'items');
+  }
+  if (hasPatch && (typeof body.patch !== 'object' || Array.isArray(body.patch))) {
+    throw new OfficeInputError('`patch` must be one row object.', 'patch');
+  }
+  if (hasMemo && typeof body.memo !== 'string') {
+    throw new OfficeInputError('`memo` must be text.', 'memo');
+  }
+  if (hasItems && typeof body.expectedRevision !== 'number') {
+    throw new OfficeInputError('Replacing the list needs `expectedRevision` (the updatedAt you last read).', 'expectedRevision');
+  }
+  const actor = str(body.actor, 40) || 'owner';
+  let dailyCheck: Awaited<ReturnType<typeof office.saveDailyCheck>>;
+  try {
+    dailyCheck = await office.saveDailyCheck(store, {
+      ...(hasItems ? { items: body.items, expectedRevision: body.expectedRevision as number } : {}),
+      ...(hasPatch ? { patch: body.patch as Record<string, unknown> } : {}),
+      ...(hasMemo ? { memo: body.memo as string } : {}),
+      actor,
+    }, Date.now());
+  } catch (error) {
+    // A replace built from an older version and a document nobody can read both
+    // mean "the thing you are about to overwrite is not what you think it is".
+    if (error instanceof DailyCheckStaleError) {
+      send(res, 409, { error: 'stale_daily_check', message: error.message, currentRevision: error.currentRevision });
+      return;
+    }
+    if (error instanceof DailyCheckCorruptError) {
+      // A server-side problem, not a conflict with the caller's version: the
+      // stored bytes stay as they are until somebody restores them.
+      send(res, 500, { error: 'daily_check_corrupt', message: error.message });
+      return;
+    }
+    throw error;
+  }
+  const counts = dailyCheckCounts(dailyCheck, Date.now());
+  await audit(store, OWNER, 'dailycheck.save', {
+    detail: `${actor}: ${counts.daily.done}/${counts.daily.total} daily, ${counts.oneoff.open} open deadline(s)`,
+  });
+  send(res, 200, { dailyCheck });
+  return;
+}
+
 // ─── Entry point ──────────────────────────────────────────────────────────
 
 /**
@@ -1100,7 +1181,7 @@ async function routeOffice(
     return;
   }
   if (action === 'rooms.end' || action === 'rooms.delete' || action === 'rooms.handoff'
-      || action === 'rooms.chat' || action === 'rooms.say') {
+      || action === 'rooms.chat' || action === 'rooms.say' || action === 'rooms.setStanding') {
     await handleRooms(store, action, body, res);
     return;
   }
@@ -1130,6 +1211,7 @@ async function routeOffice(
   }
   if (action === 'settings.defaults') { send(res, 200, { settings: normalizeOfficeSettings({}) }); return; }
   if (action === 'usage.get') { await handleUsage(store, res); return; }
+  if (action.startsWith('dailyCheck.')) { await handleDailyCheck(store, action, body, res); return; }
   if (action.startsWith('agents.')) { await handleAgents(store, action, body, res); return; }
   if (action.startsWith('projects.')) { await handleProjects(store, action, body, res); return; }
   if (action.startsWith('tasks.')) { await handleTasks(store, action, body, res); return; }

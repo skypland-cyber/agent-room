@@ -838,12 +838,13 @@ export interface RoomAutoCloseResult {
 /**
  * Carry out one decision.
  *
- * `end` archives before it closes: a room that closes first and archives second
- * leaves a window where the archive sees an ended room through the room layer's
- * own filters. Archiving an active room is already supported (that is what the
- * dashboard's "archive now" does), so the order is archive → close.
+ * `end` closes first and archives second. The close is the state change that
+ * decides whether there is anything to archive at all — it refuses a room that
+ * turned standing, was ended by a person or disappeared — and the archive keeps
+ * only the room's code, topic, creation time and contents, so writing it after
+ * the status changed loses nothing. Exported so the order itself can be tested.
  */
-async function applyAutoCloseDecision(
+export async function applyAutoCloseDecision(
   store: UpstashClient,
   code: string,
   decision: AutoCloseDecision,
@@ -856,7 +857,7 @@ async function applyAutoCloseDecision(
       return { code, state: 'kept', autoCloseAt: decision.plan.dueAt };
     case 'arm': {
       const written = await writeRoomAutoClose(store, code, decision.plan).catch(() => null);
-      if (!written) return { code, state: 'none' };
+      if (!written?.autoClose || written.standing === true) return { code, state: 'none' };
       await invalidateOfficeOverview(store, now);
       await audit(store, AUTO_CLOSE_ACTOR, 'room.auto_close_armed', {
         roomCode: code,
@@ -867,7 +868,7 @@ async function applyAutoCloseDecision(
     }
     case 'defer': {
       const written = await writeRoomAutoClose(store, code, decision.plan).catch(() => null);
-      if (!written) return { code, state: 'none' };
+      if (!written?.autoClose || written.standing === true) return { code, state: 'none' };
       await invalidateOfficeOverview(store, now);
       // No audit line: "a message arrived" is not an event the boss needs to
       // read later, and a room where agents chat would bury the log in them.
@@ -884,14 +885,20 @@ async function applyAutoCloseDecision(
       return { code, state: 'cleared', reason: decision.reason };
     }
     case 'end': {
-      const archive = await captureRoomArchive(store, code, AUTO_CLOSE_ACTOR, now).catch(() => null);
+      // The state change comes first, and it is the one write that cannot be
+      // skipped: closeRoomByAutoClose refuses a room that turned standing or
+      // was ended by a person, so only a room that really closed goes on to be
+      // archived. Archiving first left an archive behind for a close that never
+      // happened, which the office then drew as a finished room still running.
       const closed = await closeRoomByAutoClose(store, code, now).catch(() => null);
       if (!closed || closed.autoClosedAt !== now) {
-        // The room was ended (or deleted) between the read and the write. The
-        // archive above still belongs to it; the plan does not.
         await clearRoomAutoClose(store, code).catch(() => false);
-        return { code, state: 'cleared', reason: 'room_ended' };
+        return { code, state: 'cleared', reason: closed?.standing === true ? 'standing_room' : 'room_ended' };
       }
+      // Archiving after the close is safe: the archive keeps the room's code,
+      // topic and creation time, not its status, and everything it copies —
+      // messages, board, vault records — outlives the status change.
+      const archive = await captureRoomArchive(store, code, AUTO_CLOSE_ACTOR, now).catch(() => null);
       await invalidateOfficeOverview(store, now);
       await audit(store, AUTO_CLOSE_ACTOR, 'room.auto_end', {
         roomCode: code,
@@ -932,6 +939,10 @@ export async function syncRoomAutoClose(
     return { code, state: 'none' };
   }
   const room = found.room;
+  if (room.standing === true) {
+    const decision = decideRoomAutoClose({ room, board: null, messageCount: 0, now, graceMinutes });
+    return applyAutoCloseDecision(store, code, decision, now);
+  }
   // The cheap exit: a room that is not scheduled, with the rule switched off,
   // costs nothing beyond the room read the caller already had to do anyway.
   if (!room.autoClose && graceMinutes <= 0) return { code, state: 'none' };

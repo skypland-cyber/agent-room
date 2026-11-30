@@ -184,6 +184,11 @@ export function OfficeSettingsPanel({ overview, onChanged }: Props) {
                   onChange={event => setSettings({ ...settings, autoCloseEmptyRoomMinutes: Number(event.target.value) })} />
               </Field>
             </div>
+            <Field label={t('chat.loungeCode')} hint={t('chat.loungeCodeHint')}>
+              <Input value={settings.loungeRoomCode ?? ''} pattern="[A-Z0-9]{3}-[A-Z0-9]{3}-[A-Z0-9]{3}"
+                maxLength={11} autoCapitalize="characters" spellCheck={false}
+                onChange={event => setSettings({ ...settings, loungeRoomCode: event.target.value.toUpperCase() })} />
+            </Field>
             <label className="flex items-center gap-2 text-xs text-ink-muted">
               <input type="checkbox" checked={settings.autoHandoff}
                 onChange={event => setSettings({ ...settings, autoHandoff: event.target.checked })} />

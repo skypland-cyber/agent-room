@@ -121,7 +121,7 @@ describe('knowledge_save', () => {
       type: '사실',
       project: 'AI 사무실',
       tags: ['수수료', '크몽'],
-      source_ref: 'AEM-6BT-B3P',
+      source_ref: 'ABC-DEF-GHJ',
       name: 'Codex',
     });
     expect(first.ok).toBe(true);
@@ -135,7 +135,7 @@ describe('knowledge_save', () => {
     expect(rich(properties['지식'])).toBe('크몽 수수료 등급 규칙');
     expect((properties['유형']?.select as { name?: string })?.name).toBe('사실');
     expect((properties['출처']?.select as { name?: string })?.name).toBe('AI 정리');
-    expect((properties['출처 참조'] ? rich(properties['출처 참조']) : '')).toBe('AEM-6BT-B3P');
+    expect((properties['출처 참조'] ? rich(properties['출처 참조']) : '')).toBe('ABC-DEF-GHJ');
     expect((properties['작성']?.select as { name?: string })?.name).toBe('Codex');
     expect(rich(properties['키워드'])).toContain('크몽');
     expect(rich(properties['키'])).toMatch(/^ksv:[0-9a-f]{16}$/);
@@ -298,7 +298,7 @@ describe('room_join knowledgeHint', () => {
 function archive(overrides: Partial<OfficeArchive> = {}): OfficeArchive {
   return {
     id: 'arc_phase4_promotion',
-    roomCode: 'PMP-4RT-9KZ',
+    roomCode: 'ABC-DEF-GHP',
     topic: '속초 숙소 확정',
     createdBy: 'owner',
     roomCreatedAt: Date.parse('2026-11-27T07:20:00+09:00'),
@@ -342,8 +342,8 @@ describe('meeting promotion', () => {
     expect(rich(properties['지식'])).toBe('속초 숙소 확정 — 결정·결과');
     expect((properties['유형']?.select as { name?: string })?.name).toBe('결정');
     expect((properties['출처']?.select as { name?: string })?.name).toBe('회의');
-    expect(rich(properties['출처 참조'])).toBe('PMP-4RT-9KZ');
-    expect(rich(properties['키'])).toBe('PMP-4RT-9KZ:decision');
+    expect(rich(properties['출처 참조'])).toBe('ABC-DEF-GHP');
+    expect(rich(properties['키'])).toBe('ABC-DEF-GHP:decision');
     expect((properties['중요도']?.select as { name?: string })?.name).toBe('상');
 
     const lines = rich(properties['내용']).split('\n');

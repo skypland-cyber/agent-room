@@ -9,6 +9,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { OfficeAgentView, OfficeOverview } from '@agent-room/shared';
 import { PixelOffice } from './pixel/PixelOffice.js';
 import { ControlCenter } from './iso/ControlCenter.js';
+import { DioramaView } from './iso/DioramaView.js';
 import { OfficeDiorama } from './iso/OfficeDiorama.js';
 import { TeamChat } from './TeamChat.js';
 import { OfficeWorkshopRoutines } from './OfficeWorkshopRoutines.js';
@@ -21,6 +22,7 @@ import { OfficeSettingsPanel } from './OfficeSettingsPanel.js';
 import { OfficeArchivePanel } from './OfficeArchivePanel.js';
 import { OfficeTodayCard, UsageGauge } from './OfficeTodayCard.js';
 import { OfficeShortsStudio } from './OfficeShortsStudio.js';
+import { OfficeDailyCheckPanel } from './OfficeDailyCheckPanel.js';
 
 const now = 1_800_000_000_000;
 
@@ -82,7 +84,7 @@ const overview = {
     agents: agents.map(row => ({ id: row.id, name: row.name, tasksToday: 2, limit: 20, level: 'ok' as const })),
     notes: ['Counts are this office API only.'],
   },
-  settings: { dailyRequestBudget: 10_000, warnRatio: 0.8, defaultAgentDailyLimit: 20, offlineAfterMs: 600_000, autoRetryLimit: 2, autoHandoff: true, requireQa: false, autoCloseEmptyRoomMinutes: 10 },
+  settings: { dailyRequestBudget: 10_000, warnRatio: 0.8, defaultAgentDailyLimit: 20, offlineAfterMs: 600_000, autoRetryLimit: 2, autoHandoff: true, requireQa: false, autoCloseEmptyRoomMinutes: 10, loungeRoomCode: '' },
   integrations: { redis: true, storage: true, mcpGrants: 1, adminConfigured: true },
   counts: { agents: 5, onlineAgents: 3, projects: 1, openTasks: 3, pendingApproval: 1, archivedMeetings: 1, templates: 1 },
   archives: [{ id: 'arc_1', roomCode: 'QWE-RTY-234', topic: 'Plaque quote', archivedAt: now, summary: '12 messages' }],
@@ -92,6 +94,32 @@ const overview = {
 } satisfies OfficeOverview;
 
 describe('office screens render', () => {
+  it('shows offline badges only for unambiguous active assignments', () => {
+    const html = renderToStaticMarkup(
+      <OfficeWorkPanel
+        overview={{
+          ...overview,
+          agents: [...agents, agent('ag_6', 'Duplicate', 'offline'), agent('ag_7', 'Duplicate', 'idle')],
+          openTasks: [
+            taskRef('T-11', 'todo', { owner: 'Codex' }),
+            taskRef('T-12', 'in_progress', { owner: 'GPT' }),
+            taskRef('T-13', 'in_progress', { owner: 'Missing' }),
+            taskRef('T-14', 'in_progress', { owner: 'Duplicate' }),
+            taskRef('T-15', 'done', { owner: 'Codex' }),
+            taskRef('T-16', 'awaiting_review', { owner: 'Codex', verifier: 'Codex' }),
+            taskRef('T-17', 'awaiting_review', { verifier: 'GPT' }),
+          ],
+        }}
+        onChanged={() => undefined}
+      />,
+    );
+    const rows = html.match(/<li\b[^>]*>[\s\S]*?<\/li>/g) ?? [];
+    expect(rows.filter(row => row.includes('담당자 오프라인'))).toHaveLength(1);
+    expect(rows.find(row => row.includes('담당자 오프라인'))).toContain('T-11 title');
+    expect(rows.filter(row => row.includes('검수자 오프라인'))).toHaveLength(1);
+    expect(rows.find(row => row.includes('검수자 오프라인'))).toContain('T-16 title');
+  });
+
   it('renders the virtual office in observation mode by default', () => {
     const html = renderToStaticMarkup(
       <ControlCenter
@@ -102,11 +130,12 @@ describe('office screens render', () => {
         onOpenTab={() => undefined}
       />,
     );
-    // The floor itself, full screen and without the management panels.
+    // Observation enlarges the floor inside the page, without the management panels.
     expect(html).toContain('<canvas');
     expect(html).toContain('가상 오피스 관찰');
     expect(html).toContain('AI 직원 5명');
-    expect(html).toContain('fixed inset-0');
+    expect(html).toContain('h-[clamp(420px,78dvh,820px)]');
+    expect(html).not.toContain('fixed inset-0 z-50 flex h-[100dvh]');
     // The game HUD: the camera, the minimap, the light, the way back to the menus.
     expect(html).toContain('확대');
     expect(html).toContain('축소');
@@ -385,6 +414,7 @@ describe('office screens render', () => {
           digest: null,
           loading: false,
           error: null,
+          lastSeen: null,
           sending: false,
           sendError: null,
           send: async () => true,
@@ -414,6 +444,7 @@ describe('office screens render', () => {
           digest: null,
           loading: false,
           error: null,
+          lastSeen: null,
           sending: false,
           sendError: null,
           send: async () => true,
@@ -430,6 +461,20 @@ describe('office screens render', () => {
     expect(html).toContain('종료된 회의실입니다');
     expect(html).not.toContain('팀에게 말하기');
     expect(html).toContain('활성 회의실이 없습니다.');
+  });
+
+  it('renders the daily check tab with its three sections and no invented rows', () => {
+    // The panel reads its own key in an effect, so the server render is the
+    // loading state: the sections exist, and no routine is claimed to have run.
+    const html = renderToStaticMarkup(<OfficeDailyCheckPanel overview={overview} />);
+    expect(html).toContain('오늘의 일일 체크');
+    expect(html).toContain('매일 자동 체크 루틴');
+    expect(html).toContain('오피스 실시간 지표');
+    expect(html).toContain('다가오는 마감');
+    expect(html).toContain('일일 체크를 읽고 있습니다…');
+    // The live half comes from the overview that is already loaded.
+    expect(html).toContain('3/5');
+    expect(html).not.toContain('루틴 완료');
   });
 
   it('renders the workshop routines before their status has arrived', () => {
@@ -456,5 +501,15 @@ describe('office screens render', () => {
     }
     expect(html).toContain('제작 이력');
     expect(html).toContain('수익 관리');
+  });
+});
+
+describe('AI lounge', () => {
+  it('renders the same chat panel without a second diorama when no lounge is configured', () => {
+    const html = renderToStaticMarkup(<DioramaView overview={overview} agents={agents} now={now}
+      lounge onLoungeSettings={() => undefined} />);
+    expect(html).toContain('<select');
+    expect(html).toContain('disabled');
+    expect(html).toContain('maxLength="4000"');
   });
 });

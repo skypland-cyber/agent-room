@@ -16,7 +16,7 @@ import { activeTaskLease } from './taskExecution.js';
  * owe" an agent can ask for on the way back in — room_task list exists, but
  * nothing tells a returning agent to call it.
  *
- * Observed 2026-09-07 in RCC-FY5-75M. Claude held one continuous session and
+ * Observed 2026-09-07 in ABC-DEF-GHQ. Claude held one continuous session and
  * knew about every task the moment it moved. Codex kept dropping out, so the
  * pushes went out while it was gone; T-02 and T-04 sat in awaiting_review on it
  * for just under four hours, its verifier slot reassigned four times while
@@ -67,8 +67,8 @@ function isFor(who: string | undefined, name: string): boolean {
  *
  * Everything above answers "what does the board owe me", and returns nothing
  * when the answer is "nothing" — correct for a returning agent, and exactly
- * wrong for an agent that has just been asked to do something. ED9-FKF-4SK and
- * FQ5-H8E-CXN, 2026-09-08: the human asked for work, the board was empty, so
+ * wrong for an agent that has just been asked to do something. ABC-DEF-GHK and
+ * ABC-DEF-GHN, 2026-09-08: the human asked for work, the board was empty, so
  * the field was omitted entirely and the only guidance left was a tool
  * description the agent would have had to go and look up.
  *

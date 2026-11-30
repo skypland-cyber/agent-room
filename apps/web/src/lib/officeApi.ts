@@ -9,6 +9,7 @@ import type {
   OfficeArchive,
   OfficeAuditEntry,
   OfficeChatMessage,
+  OfficeDailyCheck,
   OfficeOverview,
   OfficeProject,
   OfficeRoomChat,
@@ -158,7 +159,7 @@ export const endRoom = (code: string) =>
  * sends it gets only what arrived since. `digest` asks for the live minutes in
  * the same answer, so the 회의록 tab is one request rather than three.
  */
-export const roomChat = (code: string, options: { since?: number; digest?: boolean } = {}) =>
+export const roomChat = (code: string, options: { since?: number; digest?: boolean; full?: boolean } = {}) =>
   request<OfficeRoomChat>('rooms.chat', { code, ...options });
 
 /** "팀에게 말하기": post a line into the room as its host. */
@@ -236,6 +237,18 @@ export const applyTemplate = (id: string) =>
 
 export const saveSettings = (settings: Partial<OfficeSettings>) =>
   request<{ settings: OfficeSettings }>('settings.save', { settings }).then(payload => payload.settings);
+
+/**
+ * The daily check — one key, read once when its tab opens.
+ *
+ * `change.patch` is one row (`{ id, status?, note?, detail? }`), which is what a
+ * click sends; `change.items` replaces the list, which is only useful to an
+ * assistant that wants to re-seed it.
+ */
+export const getDailyCheck = () =>
+  request<{ dailyCheck: OfficeDailyCheck }>('dailyCheck.get').then(payload => payload.dailyCheck);
+export const saveDailyCheck = (change: { items?: unknown; expectedRevision?: number; patch?: Record<string, unknown>; memo?: string; actor?: string }) =>
+  request<{ dailyCheck: OfficeDailyCheck }>('dailyCheck.save', change).then(payload => payload.dailyCheck);
 
 export const getUsage = () =>
   request<{

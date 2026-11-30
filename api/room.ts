@@ -48,7 +48,10 @@ async function run(body: Record<string, unknown>, store: storage.UpstashClient) 
     if (!createdBy || createdBy.length > 100 || !topic || topic.length > 500) {
       throw new RemoteRoomApiError('Invalid room name or topic.', 400, 'bad_request');
     }
-    return storage.createRoom(store, { code, createdBy, topic, requireUnusedCode: true });
+    if (input?.standing !== undefined && typeof input.standing !== 'boolean') {
+      throw new RemoteRoomApiError('standing must be a boolean.', 400, 'invalid_input');
+    }
+    return storage.createRoom(store, { code, createdBy, topic, standing: input?.standing, requireUnusedCode: true });
   }
   if (action === 'getRoomReport') return storage.getRoomReport(store, code);
 

@@ -244,6 +244,50 @@ describe('a room whose work is done', () => {
     expect((await room()).status).toBe('ended');
   });
 
+  it('leaves a due room alone when it turns standing with the plan still on it', async () => {
+    // The interleaving the sweep has to survive: the plan is due, and the room
+    // becomes standing before the sweep gets to it (the standing write and the
+    // sweep read the room at the same moment). No archive may be written for a
+    // room that is not going to close.
+    const now = Date.now();
+    const store = await seedRoom({ states: ['done'], now });
+    const { syncRoomAutoClose, sweepAutoCloseRooms } = await import('./_office.js');
+    await syncRoomAutoClose(store, CODE, { now });
+    expect(await armedCodes()).toContain(CODE);
+
+    const stored = JSON.parse(String(fake.store.get(`room:${CODE}`))) as Record<string, unknown>;
+    await store.command(['SET', `room:${CODE}`, JSON.stringify({ ...stored, standing: true })]);
+
+    const swept = await sweepAutoCloseRooms(store, { now: now + 30 * MINUTE });
+    expect(swept.closed).toBe(0);
+    const after = await room();
+    expect(after.status).toBe('active');
+    expect(after.standing).toBe(true);
+    expect(after.autoClose).toBeUndefined();
+    expect(await armedCodes()).toEqual([]);
+    expect(await archives()).toHaveLength(0);
+  });
+
+  it('archives only after the close itself is confirmed', async () => {
+    // The order under test: the close CAS decides, the archive follows. A room
+    // that turns standing with the plan still attached is refused by the close,
+    // so no archive may exist afterwards.
+    const now = Date.now();
+    const store = await seedRoom({ states: ['done'], now });
+    const { syncRoomAutoClose, applyAutoCloseDecision } = await import('./_office.js');
+    expect((await syncRoomAutoClose(store, CODE, { now })).state).toBe('armed');
+    const plan = (await room()).autoClose!;
+    const stored = JSON.parse(String(fake.store.get(`room:${CODE}`))) as Record<string, unknown>;
+    await store.command(['SET', `room:${CODE}`, JSON.stringify({ ...stored, standing: true })]);
+
+    const result = await applyAutoCloseDecision(store, CODE, { kind: 'end', plan }, now + 30 * MINUTE);
+    expect(result).toMatchObject({ state: 'cleared', reason: 'standing_room' });
+    const after = await room();
+    expect(after.status).toBe('active');
+    expect(after.autoClosedAt).toBeUndefined();
+    expect(await archives()).toHaveLength(0);
+  });
+
   it('stops a scheduled close when the rule is switched off', async () => {
     const now = Date.now();
     const store = await seedRoom({ states: ['done'], now });
