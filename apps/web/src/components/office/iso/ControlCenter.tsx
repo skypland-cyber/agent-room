@@ -8,8 +8,9 @@
 //
 // Two ways to look at it, one floor:
 //   - 관찰 모드 (the default): the whole screen is the office, with only the HUD a
-//     game would have — counters, a minimap, the camera, the light. This is what
-//     you open on a phone to watch the place work.
+//     game would have — counters, a minimap, the camera, the light — and the
+//     page's own tabs left reachable above it. This is what you open on a phone
+//     to watch the place work.
 //   - 관리 화면: the same floor, smaller, beside the panels that actually change
 //     things (work, staff, projects, records). One button swaps between them, and
 //     the management view never became a distant tab: it is the same room.
@@ -336,6 +337,16 @@ function StaffList({ agents, selectedId, onSelect, planned }: {
                   {agent.presence.connectionMode ? (
                     <span className="mt-0.5 block">
                       <ConnectionBadge mode={agent.presence.connectionMode} className="!px-1.5 !text-[9px]" />
+                    </span>
+                  ) : null}
+                  {/* Two live sessions on one seat: the duplicate that costs a
+                      whole task's worth of work. The row is narrow, so it is a
+                      badge here and a sentence in the alerts card. */}
+                  {agent.presence.sessions !== undefined && agent.presence.sessions > 1 ? (
+                    <span className="mt-0.5 block">
+                      <Badge tone="warn" title={tr('staff.badge.sessions.hint', { count: agent.presence.sessions })}>
+                        {tr('staff.badge.sessions', { count: agent.presence.sessions })}
+                      </Badge>
                     </span>
                   ) : null}
                   <span className="mt-0.5 block truncate text-[10px] text-ink-soft">

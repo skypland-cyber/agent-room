@@ -111,6 +111,40 @@ describe('AI staff', () => {
     expect((await readHeartbeat(client, 'Qwen'))?.connectionMode).toBe('external');
   });
 
+  // Two sessions under one name do the same task twice. Counting them must not
+  // cost a key or a command: the stamp the seat already writes carries the map,
+  // and an entry falls out when it stops being heard from.
+  it('counts the sessions polling under one name, and a new one is not throttled away', async () => {
+    const first = await recordAgentHeartbeat(client, { name: 'Qwen', at: now, sessionId: 's_a' });
+    expect(first.sessions).toBeUndefined();
+    expect((await readHeartbeat(client, 'Qwen'))?.sessions).toEqual({ s_a: now });
+
+    // Ten seconds later — inside the two-minute window, where a poll writes
+    // nothing. A session the stamp has never seen must still land, or the
+    // second window that is the whole point is invisible.
+    const second = await recordAgentHeartbeat(client, { name: 'Qwen', at: now + 10_000, sessionId: 's_b' });
+    expect(second.sessions).toBe(2);
+    expect((await readHeartbeat(client, 'Qwen'))?.sessions).toEqual({ s_a: now, s_b: now + 10_000 });
+
+    // The same session again stays one, and is not throttled into silence either.
+    const same = await recordAgentHeartbeat(client, { name: 'Qwen', at: now + 20_000, sessionId: 's_a' });
+    expect(same.sessions).toBeUndefined();
+    expect(Object.keys((await readHeartbeat(client, 'Qwen'))?.sessions ?? {}).sort()).toEqual(['s_a', 's_b']);
+
+    // A session quiet past the live window is forgotten, not counted forever.
+    const later = await recordAgentHeartbeat(client, {
+      name: 'Qwen', at: now + 7 * 60_000, throttleMs: 0, sessionId: 's_a',
+    });
+    expect(later.sessions).toBeUndefined();
+    expect((await readHeartbeat(client, 'Qwen'))?.sessions).toEqual({ s_a: now + 7 * 60_000 });
+
+    // A caller that says nothing about sessions leaves the stamp's own answer
+    // alone (it is not evidence of a second session), and a stamp from before
+    // the field existed reads the same way.
+    await recordAgentHeartbeat(client, { name: 'Qwen', at: now + 8 * 60_000, throttleMs: 0 });
+    expect(Object.keys((await readHeartbeat(client, 'Qwen'))?.sessions ?? {})).toEqual(['s_a']);
+  });
+
   it('does not register an unknown seat unless asked', async () => {
     await recordAgentHeartbeat(client, { name: 'Stranger', at: now });
     expect(await listAgents(client)).toHaveLength(0);

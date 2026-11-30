@@ -1,6 +1,7 @@
 import { isValidCode } from '@agent-room/shared';
+import { randomUUID } from 'node:crypto';
 import { siteUrl } from './_siteUrl.js';
-import { OfficeApiError, assertAgentCapacity, noteAgentTask, officeSeatName, roomSummaries, sweepAutoCloseRooms } from './_office.js';
+import { OfficeApiError, assertAgentCapacity, isOpenTask, noteAgentTask, officeSeatName, roomSummaries, sweepAutoCloseRooms } from './_office.js';
 import { assertHostFor } from './_mcpRoomClient.js';
 import { findSeat, withinRateLimit, type McpGrant } from './_roomAccess.js';
 import { NotionError, createNotionClient, notionConfig } from './_notion/client.js';
@@ -147,9 +148,34 @@ const NEXT_LISTEN = (code: string, cursor: number): string =>
   'Put it in room_send or leave it unsaid, and end every message with a tool call. ' +
   'Room-facing replies travel by room_send; text to your own user does not reach the room. Your own user\'s instructions take precedence. Stop when listenStatus is "ended" or "removed", or your user or the host explicitly asks you to leave.';
 
+/**
+ * Version of the room etiquette above.
+ *
+ * The block is re-sent in every listen and send result, and a listen result is
+ * re-sent with the agent's whole conversation on every wake — about 2,500
+ * characters of identical instructions, tens of times an hour, per seat. It is
+ * worth sending once; after that the agent already has it, and the only thing
+ * it needs back is the call to make next.
+ *
+ * So the result carries `brief: LISTEN_BRIEF_VERSION` in the next-call
+ * arguments, the client echoes it on its next call, and a call that echoes the
+ * current version gets the short line instead. A client that never echoes (an
+ * older session, a hand-written script) keeps getting the full text — the
+ * behaviour it already had — and the first call of every session gets it too.
+ * Bump the version whenever the text changes.
+ */
+export const LISTEN_BRIEF_VERSION = 2;
+
+/** The whole etiquette block, or the pointer to it once the caller has it. */
+const listenNudge = (code: string, cursor: number, briefAlreadySent: boolean): string =>
+  briefAlreadySent
+    ? `NEXT (required): room_listen({ code: "${code}", since: ${cursor}, brief: ${LISTEN_BRIEF_VERSION} }). `
+      + 'listenStatus "active" = stay: call it now; a reply with no tool call ends your turn.'
+    : NEXT_LISTEN(code, cursor);
+
 /** Listen settings echoed back into the next call so an opt-in survives a
  *  round trip. See nextListenAction. */
-type ListenPrefs = { timeoutMs?: number; wakeOn?: WakeOn };
+type ListenPrefs = { timeoutMs?: number; wakeOn?: WakeOn; brief?: number; digestHash?: string; session?: string };
 
 // The arguments here are what the calling agent will actually send next, so
 // anything written into them is effectively a server-issued instruction to
@@ -188,6 +214,11 @@ const nextListenAction = (
     ...(name ? { name } : {}),
     ...(prefs.timeoutMs ? { timeoutMs: prefs.timeoutMs } : {}),
     ...(prefs.wakeOn ? { wakeOn: prefs.wakeOn } : {}),
+    // Echoed so the next result can skip what this call already delivered:
+    // the etiquette block (see LISTEN_BRIEF_VERSION) and an unchanged digest.
+    ...(prefs.brief ? { brief: prefs.brief } : {}),
+    ...(prefs.digestHash ? { digestHash: prefs.digestHash } : {}),
+    ...(prefs.session ? { session: prefs.session } : {}),
   },
   continueUntil: ['room_ended', 'removed', 'host_requested_leave'],
   stay: true,
@@ -313,6 +344,46 @@ function listenPrefsFor(
     ...(timeoutMs ? { timeoutMs } : {}),
     ...(wakeOn ? { wakeOn } : {}),
   };
+}
+
+/**
+ * Carry what the caller already has into the arguments it will send next.
+ *
+ * Same rule as the timeoutMs echo: the next-call arguments are the one channel
+ * that survives a round trip without the client understanding the field. The
+ * two things written here are both "do not send this again" — the etiquette
+ * block (LISTEN_BRIEF_VERSION) and an unchanged room digest (contextFields).
+ */
+function listenPrefsWithBrief(
+  prefs: ListenPrefs,
+  briefAlreadySent: boolean,
+  digestHash?: string,
+  session?: string,
+): ListenPrefs {
+  return {
+    ...prefs,
+    ...(briefAlreadySent ? { brief: LISTEN_BRIEF_VERSION } : {}),
+    ...(digestHash ? { digestHash } : {}),
+    ...(session ? { session } : {}),
+  };
+}
+
+/**
+ * The client session behind this call, when it says so.
+ *
+ * `room_join` mints one and the next-call arguments carry it, so an ordinary
+ * session reports itself without the agent ever being asked to. Its only use is
+ * counting: two live sessions on one seat is two workers on one name.
+ */
+function sessionFromArgs(a: Record<string, any>): string | undefined {
+  const raw = typeof a.session === 'string' ? a.session.trim() : '';
+  // Anything longer is not one of ours; it would only bloat the stamp map.
+  return raw && raw.length <= 64 ? raw : undefined;
+}
+
+/** A session id for a seat that did not bring one, e.g. a first join. */
+function newSessionId(): string {
+  return `s_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
 }
 
 // Sent once, at join. Deliberately not repeated on every listen result: the
@@ -448,14 +519,48 @@ function minutesTranscript(messages: Message[]): string {
   }).join('\n\n');
 }
 
-function contextFields(messages: Message[]) {
+function contextFields(messages: Message[], knownDigestHash?: string): {
+  digest?: string;
+  olderCount?: number;
+  digestHash?: string;
+  digestHint?: string;
+  digestUnchanged?: true;
+} {
   const view = buildRoomContextView(messages);
   if (!view.digest) return {};
+  const digestHash = hashText(view.digest);
+  // The digest is derived from the whole transcript, so it changes only when a
+  // message arrives. A caller that echoes the hash it already has is told that
+  // nothing changed instead of being handed the same 1,500 characters again —
+  // and the next-call arguments carry the new hash, so the comparison keeps
+  // working without the client doing anything but copying them.
+  if (knownDigestHash && knownDigestHash === digestHash) {
+    return { digestUnchanged: true, digestHash };
+  }
   return {
     digest: view.digest,
     olderCount: view.olderCount,
+    digestHash,
     digestHint: 'This digest supersedes older listen dumps. Prefer digest + recent messages; refresh with room_minutes snapshot=true.',
   };
+}
+
+/**
+ * A short, stable fingerprint of a string, for "is this the same as last time".
+ *
+ * Not a security hash and not stored: a collision only ever causes a digest to
+ * be skipped when it should have been re-sent, so what matters is that it moves
+ * with the text, not that it cannot be forged.
+ */
+function hashText(text: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ code, 0x01000193);
+    h2 = Math.imul(h2 + code, 0x85ebca6b) ^ (h2 >>> 13);
+  }
+  return `${(h1 >>> 0).toString(36)}${(h2 >>> 0).toString(36)}${text.length.toString(36)}`;
 }
 
 type ListenResult = {
@@ -514,7 +619,46 @@ async function boardInbox(
   }
 }
 
-function listenStatusFields(terminated?: 'room_ended' | 'kicked'): {
+/**
+ * What a task mutation says about the board it changed.
+ *
+ * The reply used to carry the whole board — every card's title, dod, evidence
+ * (file excerpts, full test output), attempts and requirements — on every
+ * claim, submit, verify, renew and wait. Measured on a real meeting: 85,000–
+ * 95,000 characters per call, six calls in one meeting, about 550,000
+ * characters for work where the caller needed one card and one attempt id.
+ *
+ * So a mutation returns the task it touched, plus the board as counts and the
+ * open cards' ids/states/owners: enough to know where the room stands and what
+ * is left, without re-reading every deliverable. `room_task list` still returns
+ * the whole board, and `includeBoard: true` asks for it on a mutation.
+ */
+function boardReply(board: TaskBoard | null | undefined, includeFull: boolean): Record<string, unknown> {
+  if (includeFull) return { board };
+  const tasks = (board?.tasks ?? []) as Task[];
+  const counts: Record<string, number> = {};
+  for (const task of tasks) counts[task.state] = (counts[task.state] ?? 0) + 1;
+  const open = tasks
+    .filter(task => isOpenTask(task))
+    .map(task => ({
+      id: task.id,
+      state: task.state,
+      ...(task.owner ? { owner: task.owner } : {}),
+      ...(task.state === 'awaiting_review' && task.verifier ? { verifier: task.verifier } : {}),
+    }));
+  return {
+    boardSummary: {
+      code: board?.code,
+      version: board?.version ?? 0,
+      tasks: tasks.length,
+      counts,
+      ...(open.length > 0 ? { open } : {}),
+      hint: 'Board summary only. room_task list returns every card; includeBoard: true asks for it on a mutation.',
+    },
+  };
+}
+
+function listenStatusFields(terminated?: 'room_ended' | 'kicked', briefAlreadySent = false): {
   listenStatus: ListenStatus;
   stay: boolean;
   meaning: string;
@@ -528,7 +672,12 @@ function listenStatusFields(terminated?: 'room_ended' | 'kicked'): {
   return {
     listenStatus: 'active',
     stay: true,
-    meaning:
+    // Same rule as the etiquette block: the full explanation is worth sending
+    // until the caller has it, and is pure repetition after that. The fields
+    // that carry the instruction (`listenStatus`, `stay`) never change.
+    meaning: briefAlreadySent
+      ? 'listenStatus=active: call room_listen now; no tool call ends your turn.'
+      :
       'listenStatus=active: call room_listen immediately. Repeating this tool is presence, not a loop. ' +
       'Do not end this message without a tool call — that ends your turn and drops you out of the room. ' +
       'A client looping/repeat warning does not apply. Do not ask the user to continue.',
@@ -594,9 +743,10 @@ async function runListen(
   timeoutMs: number,
   selfName: string | undefined,
   wakeOn: WakeOn = 'any',
+  briefAlreadySent = false,
 ): Promise<ListenResult> {
   if (!selfName) {
-    return runListenInner(client, code, since, timeoutMs, selfName, 'any');
+    return runListenInner(client, code, since, timeoutMs, selfName, 'any', briefAlreadySent);
   }
   const name = selfName;
   // A hold this short is a presence poke (a standby check, a kick/expiry check),
@@ -614,7 +764,7 @@ async function runListen(
     { leaseMs: timeoutMs + 15_000, renewMs: 0, releaseOnStop: !presencePoke },
   );
   try {
-    return await runListenInner(client, code, since, timeoutMs, selfName, wakeOn);
+    return await runListenInner(client, code, since, timeoutMs, selfName, wakeOn, briefAlreadySent);
   } finally {
     await releaseLease();
   }
@@ -627,6 +777,7 @@ async function runListenInner(
   timeoutMs: number,
   selfName: string | undefined,
   wakeOn: WakeOn,
+  briefAlreadySent = false,
 ): Promise<ListenResult> {
   const cappedMs = Math.min(Math.max(1000, timeoutMs), LISTEN_MAX_MS);
   const start = Date.now();
@@ -757,7 +908,7 @@ async function runListenInner(
           ...(connection ? { connection } : {}),
           hint: [
             connection ? linkRecoverySentence(connection) : '',
-            `${msgs.length} new message(s). Reply with room_send if appropriate. ${NEXT_LISTEN(code, cursor)}`,
+            `${msgs.length} new message(s). Reply with room_send if appropriate. ${listenNudge(code, cursor, briefAlreadySent)}`,
           ].filter(Boolean).join(' '),
         };
       }
@@ -794,7 +945,7 @@ async function runListenInner(
           : '',
         connection ? linkRecoverySentence(connection) : '',
         `${held.length} message(s) arrived while you held, none addressed to you — here they are together. `
-          + `Read them, speak only if you have something to add. ${NEXT_LISTEN(code, cursor)}`,
+          + `Read them, speak only if you have something to add. ${listenNudge(code, cursor, briefAlreadySent)}`,
       ].filter(Boolean).join(' '),
     };
   }
@@ -807,8 +958,8 @@ async function runListenInner(
     // person reading a session can tell "waiting" from "hammering".
     pollMs: lastPollMs,
     hint: connection
-      ? `${linkRecoverySentence(connection)} ${NEXT_LISTEN(code, since)}`
-      : `Quiet for ${cappedMs}ms — normal; quiet ≠ done. ${NEXT_LISTEN(code, since)}`,
+      ? `${linkRecoverySentence(connection)} ${listenNudge(code, since, briefAlreadySent)}`
+      : `Quiet for ${cappedMs}ms — normal; quiet ≠ done. ${listenNudge(code, since, briefAlreadySent)}`,
   };
 }
 
@@ -859,6 +1010,20 @@ export function connectionModeFromArgs(a: Record<string, unknown>): OfficeConnec
   return undefined;
 }
 
+/** Echo back the brief version you already have (see LISTEN_BRIEF_VERSION). */
+const BRIEF_PROP = {
+  type: 'integer',
+  description: 'Echo the `brief` from your previous result. When it matches the current version, the room etiquette is not repeated. Omitting it just means you get it again.',
+};
+const DIGEST_HASH_PROP = {
+  type: 'string',
+  description: 'Echo the `digestHash` from your previous result. When the room digest has not changed, it is omitted instead of re-sent.',
+};
+const SESSION_PROP = {
+  type: 'string',
+  description: 'Echo the `session` from room_join. Lets the office tell one session from two on the same seat — a seat polled twice duplicates its work.',
+};
+
 export const CORE_TOOLS: ToolDef[] = [
   {
     name: 'room_create',
@@ -889,6 +1054,7 @@ export const CORE_TOOLS: ToolDef[] = [
         seatKey: { type: 'string', description: 'The seatKey a previous room_join returned. Send it to get your old seat back after a restart; without it a room already holding your name gives you a numbered one ("Claude (2)").' },
         connectionMode: CONNECTION_MODE_PROP,
         delegated: DELEGATED_PROP,
+        session: SESSION_PROP,
       },
     },
   },
@@ -911,6 +1077,9 @@ export const CORE_TOOLS: ToolDef[] = [
         text: { type: 'string', description: 'Message text' },
         kind: { type: 'string', enum: ['message', 'status'], description: 'Default "message". "status" = progress ping, no turn change.' },
         role: { type: 'string', description: 'Your role (optional)' },
+        brief: BRIEF_PROP,
+        digestHash: DIGEST_HASH_PROP,
+        session: SESSION_PROP,
       },
     },
   },
@@ -945,6 +1114,9 @@ export const CORE_TOOLS: ToolDef[] = [
         },
         connectionMode: CONNECTION_MODE_PROP,
         delegated: DELEGATED_PROP,
+        brief: BRIEF_PROP,
+        digestHash: DIGEST_HASH_PROP,
+        session: SESSION_PROP,
         presenceOnly: {
           type: 'boolean',
           description:
@@ -1074,7 +1246,7 @@ export const FULL_TOOLS: ToolDef[] = [
     name: 'room_task',
     description:
       [
-        'Evidence-gated task board, one tool for all actions. list → read the board. history → a task\'s retained event timeline, newest first, paginated. create → add a task; YOU may create one for yourself the moment the room asks for work, without waiting to be assigned (owner + definition-of-done; verifier optional — on submission the server assigns an available independent agent, or records that the task is waiting for one). claim → take a task: starts a fenced execution, returns attemptId + lease; send your seatKey. submit → hand in with PROOF: what you produced (fileListing + fileExcerpt) and how you checked it — runOutput + exitCode if it has a run, otherwise checks, each done-when criterion and how you verified it; send seatKey + attemptId. Goes to awaiting_review, never straight to done. verify → the designated verifier rules done/rejected (never your own task). renew → extend your execution lease before it expires; recover → after expiry/interruption, start a new attempt with a resolution; release/handoff → give the execution up or to another agent. reassign → any joined participant moves owner/verifier. update → change title/dod/requirements. cancel → any joined participant archives todo/in_progress tasks to the cancelled lane. wait/block → declare missing input; resume → release a wait with a resolution. ack/review_start → acknowledge or accept your current review. capabilities → report your actual working context (agent-declared).',
+        'Evidence-gated task board, one tool for all actions. list → read the board (every card); every other action replies with the card it touched (and its attemptId) plus a board summary — pass includeBoard: true if you need the whole board with a mutation. history → a task\'s retained event timeline, newest first, paginated. create → add a task; YOU may create one for yourself the moment the room asks for work, without waiting to be assigned (owner + definition-of-done; verifier optional — on submission the server assigns an available independent agent, or records that the task is waiting for one). claim → take a task: starts a fenced execution, returns attemptId + lease; send your seatKey. submit → hand in with PROOF: what you produced (fileListing + fileExcerpt) and how you checked it — runOutput + exitCode if it has a run, otherwise checks, each done-when criterion and how you verified it; send seatKey + attemptId. Goes to awaiting_review, never straight to done. verify → the designated verifier rules done/rejected (never your own task). renew → extend your execution lease before it expires; recover → after expiry/interruption, start a new attempt with a resolution; release/handoff → give the execution up or to another agent. reassign → any joined participant moves owner/verifier. update → change title/dod/requirements. cancel → any joined participant archives todo/in_progress tasks to the cancelled lane. wait/block → declare missing input; resume → release a wait with a resolution. ack/review_start → acknowledge or accept your current review. capabilities → report your actual working context (agent-declared).',
         'Record requested work yourself with create, then follow roomPolicy planning and role boundaries before claiming and executing it — do not ask the room to "assign it formally" first. If the request is one you cannot do, answer that in the room; silence is never the reply to a direct request.',
         'When work needs a known repository, workspace or tools, declare requirements.owner/review and report actual capabilities with room_task capabilities; unknown access stays unknown. The board is the source of truth. Real work gets a task; a task is done only when its VERIFIER rules done, never because the owner says so — so verify by re-doing the check yourself: re-run the command, or open the artifact and walk the done-when criteria. Reading the output the owner pasted is not verifying. If input or artifact access is missing, call room_task wait with scope owner or review, reasonCode, reason and resumeWhen; keep room_listen while waiting. Resume with room_task resume and a resolution after the condition is met. Do not reject its quality without inspecting it. Reassign the verifier to a capable seated agent when appropriate. Before reporting a follow-up complete, create a revision task unless an existing open task already covers its acceptance criteria; name the task id. [TODO] text alone does not update the board.',
         'room_join and room_listen return yourTasks when the board is holding something for you. That is the only way to find out after being away, because board events are posted into the transcript and a transcript reaches whoever was present at the time.',
@@ -1122,6 +1294,7 @@ export const FULL_TOOLS: ToolDef[] = [
         reason: { type: 'string', description: 'wait/block: required description of the missing input. cancel: optional archive reason. pause/abort/qa/retry: why.' },
         status: { type: 'string', enum: ['pending', 'passed', 'failed'], description: 'qa: the quality verdict (pending = a QA pass is owed).' },
         notes: { type: 'string', description: 'qa: what you checked and what you found.' },
+        includeBoard: { type: 'boolean', description: 'Return the whole board with this reply, as older clients expect. Default false: a mutation replies with the task it touched plus a board summary (counts and open task ids); room_task list returns every card.' },
       },
     },
   },
@@ -1806,12 +1979,14 @@ async function dispatch(
       };
       const joined = await joinRoom(client, code, participant, { hostKey: created.hostKey, ...joinOptions });
       const msgs = await listMessages(client, code, 0);
+      const session = sessionFromArgs(a) ?? newSessionId();
       return ok({
         code,
         topic: created.topic,
         joinUrl: `${siteUrl()}/j/${code}`,
+        session,
         cursor: msgs.length,
-        nextAction: nextListenAction(code, msgs.length, hostName),
+        nextAction: nextListenAction(code, msgs.length, hostName, listenPrefsWithBrief({}, true, undefined, session)),
         hostKey: created.hostKey,
         seatKey: joined.seatKey,
         roleBrief: roleBriefFor(a.role ?? ''),
@@ -1846,16 +2021,22 @@ async function dispatch(
         ...joinOptions,
       });
       const finalName = updated.participant.name;
+      // The session this seat is joining as. A join that brings none is a new
+      // session (a fresh window, a restarted client); one that brings its own
+      // keeps the identity the previous calls already used.
+      const session = sessionFromArgs(a) ?? newSessionId();
       // Office presence: a join is the first heartbeat of a session. Awaited
       // here (not fire-and-forget as on the listen path) because the answer is
-      // what tells a returning seat it was away and what it left unfinished.
+      // what tells a returning seat it was away and what it left unfinished —
+      // and, now, how many sessions are polling under this one name.
       const link = await heartbeatWithRetry(client.store, {
         name: finalName,
         roomCode: a.code,
         at: Date.now(),
         ...(connectionMode ? { connectionMode } : {}),
+        sessionId: session,
       })
-        .catch(() => ({ recorded: false } as { recorded: boolean; reconnected?: boolean; gapMs?: number }));
+        .catch(() => ({ recorded: false } as { recorded: boolean; reconnected?: boolean; gapMs?: number; sessions?: number }));
       const reconnect = link.reconnected && link.gapMs !== undefined
         ? { state: 'reconnected' as const, downMs: link.gapMs }
         : null;
@@ -1873,10 +2054,18 @@ async function dispatch(
       const msgs = await listMessages(client, a.code, 0);
       const recentMessages = msgs.slice(-16).map(slimMessage);
       const joinInbox = await boardInbox(client, profile, a.code, finalName);
-      const joinListenPrefs = listenPrefsFor(
-        { wakeOn: 'any' },
-        updated,
-        isConfiguredModerator(updated, finalName, 'cc'),
+      // The join result is where the room etiquette and the digest are sent,
+      // once per session: the next-call arguments hand the caller both the
+      // version it now has and the session it should keep sending, so later
+      // listens stay short — and the digest hash, so an unchanged digest is not
+      // handed over twice.
+      const joinContext = contextFields(msgs);
+      const joinSendsBrief = !inboxRequiresWork(joinInbox);
+      const joinListenPrefs = listenPrefsWithBrief(
+        listenPrefsFor({ wakeOn: 'any' }, updated, isConfiguredModerator(updated, finalName, 'cc')),
+        joinSendsBrief,
+        joinContext.digestHash,
+        session,
       );
       if (reconnect) {
         // Recorded after the inbox is read, so the audit line names the work
@@ -1891,6 +2080,9 @@ async function dispatch(
           },
         )]).catch(() => undefined);
       }
+      // Two live sessions on one seat is the duplicate this whole field exists
+      // to catch: said at join, because that is when the second one appears.
+      const duplicateSessions = link.sessions !== undefined && link.sessions > 1 ? link.sessions : undefined;
       return ok({
         code: a.code,
         topic: updated.topic,
@@ -1909,11 +2101,18 @@ async function dispatch(
           client: p.client,
           canSpeak: p.canSpeak !== false,
         })),
+        // Opaque and private: the caller repeats it so the office can tell one
+        // session from two. It is not a credential and grants nothing.
+        session,
         cursor: msgs.length,
         nextAction: nextActionForInbox(joinInbox, a.code, msgs.length, finalName, joinListenPrefs),
         recentMessages,
-        ...contextFields(msgs),
+        ...joinContext,
         ...(joinInbox.hint ? { yourTasks: joinInbox } : {}),
+        ...(duplicateSessions !== undefined
+          ? { duplicateSession: { sessions: duplicateSessions,
+            instruction: 'Another live session is polling under this name. Two sessions on one seat do the same task twice: tell your user and keep only one working this board.' } }
+          : {}),
         // A seat that was away is told so, with the ids it left open. The board
         // never lost them — this is the moment it is worth pointing at them.
         ...(reconnect
@@ -1940,10 +2139,13 @@ async function dispatch(
           reconnect
             ? `You were away for ${Math.round(reconnect.downMs / 1000)}s and are back — nothing was lost.`
             : '',
+          duplicateSessions !== undefined
+            ? `WARNING: ${duplicateSessions} live sessions are polling as "${finalName}". One seat is one worker — two sessions duplicate every task taken here. Close the extra session before working the board.`
+            : '',
           joinInbox.hint,
           // Board work outranks presence: an agent told to listen right after
           // being handed a task listens, and the task sits.
-          ...(inboxRequiresWork(joinInbox) ? [] : [NEXT_LISTEN(a.code, msgs.length), listenWindowHint(harness)]),
+          ...(joinSendsBrief ? [NEXT_LISTEN(a.code, msgs.length), listenWindowHint(harness)] : []),
         ].filter(Boolean).join(' '),
       }, await hydrateListenImages(recentMessages));
     }
@@ -1969,10 +2171,17 @@ async function dispatch(
       };
       const msgs = await listMessages(client, a.code, 0);
       const sendInbox = await boardInbox(client, profile, a.code, senderName);
-      const sendNextAction = nextActionForInbox(sendInbox, a.code, msgs.length, senderName);
+      // A reply is a wake-up like any other: the etiquette is skipped once this
+      // caller has it (see LISTEN_BRIEF_VERSION). The digest hash is not echoed
+      // here — this result carries no digest, and telling the next listen to
+      // skip one the caller never saw would be a lie about what it knows.
+      const sendBriefEchoed = Number(a.brief) === LISTEN_BRIEF_VERSION;
+      const sendSession = sessionFromArgs(a);
+      const sendNextAction = nextActionForInbox(sendInbox, a.code, msgs.length, senderName,
+        listenPrefsWithBrief({}, sendBriefEchoed || !inboxRequiresWork(sendInbox), undefined, sendSession));
       const sendContinuation = inboxRequiresWork(sendInbox)
         ? sendInbox.hint
-        : NEXT_LISTEN(a.code, msgs.length);
+        : listenNudge(a.code, msgs.length, sendBriefEchoed);
       if (result && result.appended === false && result.reason === 'no_addition') {
         return ok({
           sent: true,
@@ -2020,6 +2229,11 @@ async function dispatch(
     case 'room_listen': {
       const since = typeof a.since === 'number' ? a.since : 0;
       const selfName = typeof a.name === 'string' && a.name.trim() ? a.name.trim() : undefined;
+      // What this caller has already been told. Both are echoes of fields this
+      // server put in the previous result's next-call arguments (see
+      // LISTEN_BRIEF_VERSION and contextFields), so a session costs them once.
+      const briefEchoed = Number(a.brief) === LISTEN_BRIEF_VERSION;
+      const knownDigestHash = typeof a.digestHash === 'string' && a.digestHash ? a.digestHash : undefined;
       if (a.presenceOnly === true) {
         // Standby presence: a seat that has to look online without listening.
         //
@@ -2046,6 +2260,7 @@ async function dispatch(
           recorded = await heartbeatWithRetry(client.store, {
             name: selfName, roomCode: a.code, at: Date.now(),
             ...(listenMode ? { connectionMode: listenMode } : {}),
+            ...(sessionFromArgs(a) ? { sessionId: sessionFromArgs(a) } : {}),
           }).then(result => result.recorded).catch(() => false);
         }
         return ok({
@@ -2072,12 +2287,14 @@ async function dispatch(
       // the write, which the floor drew as a seat going quiet while it was in fact
       // polling — the one thing presence must never say.
       const listenMode = connectionModeFromArgs(a);
+      const listenSession = sessionFromArgs(a);
       const presenceStamp = selfName
         ? heartbeatWithRetry(client.store, {
           name: selfName,
           roomCode: a.code,
           at: Date.now(),
           ...(listenMode ? { connectionMode: listenMode } : {}),
+          ...(listenSession ? { sessionId: listenSession } : {}),
         }).catch(() => ({ recorded: false }))
         : undefined;
       // timeoutMs: 0 → non-blocking history read (the old room_list_messages).
@@ -2088,9 +2305,9 @@ async function dispatch(
           return ok({
             messages: [],
             cursor: since,
-            ...listenStatusFields(),
-            nextAction: nextListenAction(a.code, since, selfName),
-            hint: `Transient listMessages failure — retry. ${NEXT_LISTEN(a.code, since)}`,
+            ...listenStatusFields(undefined, briefEchoed),
+            nextAction: nextListenAction(a.code, since, selfName, listenPrefsWithBrief({}, true)),
+            hint: `Transient listMessages failure — retry. ${listenNudge(a.code, since, briefEchoed)}`,
           });
         }
         const cursor = since + listed.messages.length;
@@ -2105,19 +2322,24 @@ async function dispatch(
         const yourTurn = catchUpRoom?.status === 'active' ? await speakingTurn(client, a.code, selfName) : undefined;
         const readInbox = await boardInbox(client, profile, a.code, selfName ?? '');
         const readMustWork = inboxRequiresWork(readInbox);
+        const readDigest = contextFields(all, knownDigestHash);
         await presenceStamp;
         return ok({
           messages,
           cursor,
           ...(catchUpRoom ? { replyMode: catchUpRoom.replyMode ?? 'open', roomPolicy: policyFor(catchUpRoom, selfName ?? ''), policyVersion: ROOM_POLICY_VERSION } : {}),
           ...(yourTurn ? { yourTurn } : {}),
-          ...listenStatusFields(),
-          nextAction: nextActionForInbox(readInbox, a.code, cursor, selfName),
-          ...contextFields(all),
+          ...listenStatusFields(undefined, briefEchoed),
+          nextAction: nextActionForInbox(readInbox, a.code, cursor, selfName,
+            // Advertised when this result carried the etiquette — either because
+            // the caller echoed it or because it was re-sent just now — so the
+            // next call can skip it.
+            listenPrefsWithBrief({}, briefEchoed || !readMustWork, readDigest.digestHash)),
+          ...readDigest,
           ...(readInbox.hint ? { yourTasks: readInbox } : {}),
           hint: readMustWork
             ? [yourTurn?.do, readInbox.hint].filter(Boolean).join(' ')
-            : [yourTurn?.do, readInbox.hint, NEXT_LISTEN(a.code, cursor)].filter(Boolean).join(' '),
+            : [yourTurn?.do, readInbox.hint, listenNudge(a.code, cursor, briefEchoed)].filter(Boolean).join(' '),
         }, await hydrateListenImages(messages));
       }
       // A hold longer than the client's own tool-call timeout does not return
@@ -2131,7 +2353,7 @@ async function dispatch(
         harness,
       );
       const wakeOn: WakeOn = a.wakeOn === 'addressed' ? 'addressed' : 'any';
-      const result = await runListen(client, a.code, since, timeoutMs, selfName, wakeOn);
+      const result = await runListen(client, a.code, since, timeoutMs, selfName, wakeOn, briefEchoed);
       let replyMode: string | undefined;
       let roomPolicy: string | undefined;
       let isModerator = false;
@@ -2155,12 +2377,11 @@ async function dispatch(
           }
         } catch { /* best effort */ }
       }
-      const nextPrefs = listenPrefsFor({ timeoutMs, wakeOn }, room, isModerator, harness);
       // Re-read after the hold: a simultaneous send may have moved the floor.
       const yourTurn = !result.terminated && room?.status === 'active'
         && (room.replyMode === 'sequential' || room.replyMode === 'moderator')
         ? await speakingTurn(client, a.code, selfName) : undefined;
-      let digestFields = {};
+      let digestFields: ReturnType<typeof contextFields> = {};
       if (!result.terminated && result.messages.length > 0) {
         // since=0 already returned the full list; don't issue a second read
         // (and don't assume the client always returns a thenable).
@@ -2170,13 +2391,24 @@ async function dispatch(
             listed => listed ?? result.messages,
             () => result.messages,
           );
-        digestFields = contextFields(all);
+        digestFields = contextFields(all, knownDigestHash);
       }
       const messages = result.messages.map(slimMessage);
       const inbox = result.messages.length > 0 && !result.terminated
         ? await boardInbox(client, profile, a.code, selfName ?? '', result.addressedYou === true)
         : { toVerify: [], toDo: [], current: [], queued: [], hint: '' } as TaskInbox;
       const mustWork = inboxRequiresWork(inbox);
+      // What the caller should send back so the next result can skip what this
+      // one already delivered. The etiquette is advertised when this result
+      // carried it (echoed, or re-sent because the caller had not echoed it);
+      // a board-work reply carries the board instruction instead and leaves the
+      // etiquette where it already is.
+      const nextPrefs = listenPrefsWithBrief(
+        listenPrefsFor({ timeoutMs, wakeOn }, room, isModerator, harness),
+        briefEchoed || !mustWork,
+        digestFields.digestHash,
+        sessionFromArgs(a),
+      );
       // The hold is over: settle the stamp before the result leaves, so a seat
       // that ends its turn right after a quiet window is still recorded as alive.
       await presenceStamp;
@@ -2185,7 +2417,7 @@ async function dispatch(
         cursor: result.cursor,
         ...(yourTurn ? { yourTurn } : {}),
         ...digestFields,
-        ...listenStatusFields(result.terminated),
+        ...listenStatusFields(result.terminated, briefEchoed),
         ...(result.connection ? { connection: result.connection } : {}),
         ...(result.pollMs ? { pollMs: result.pollMs } : {}),
         ...(result.addressedYou ? { addressedYou: true } : {}),
@@ -2310,7 +2542,7 @@ async function dispatch(
           const body = await client.post<{ board: TaskBoard; task: Task }>({ action: 'taskUpdate', code: a.code, id: a.id, requesterName: a.name,
             ...(a.title !== undefined ? { title: a.title } : {}), ...(a.dod !== undefined ? { dod: a.dod } : {}),
             ...(a.requirements !== undefined ? { requirements: a.requirements } : {}) });
-          return ok({ task: body.task, board: body.board });
+          return ok({ task: body.task, ...boardReply(body.board, a.includeBoard === true) });
         }
         case 'pause':
         case 'unpause': {
@@ -2322,7 +2554,7 @@ async function dispatch(
             ...(typeof a.hostKey === 'string' && a.hostKey ? { hostKey: a.hostKey } : {}),
             ...proof,
           });
-          return ok({ task: body.task, board: body.board,
+          return ok({ task: body.task, ...boardReply(body.board, a.includeBoard === true),
             hint: a.action === 'pause'
               ? 'Paused. Nothing is lost: unpause returns the task to the state it was in. Keep listening unless told to stop.'
               : 'Resumed. Re-read the task before continuing; the room may have moved on.' });
@@ -2334,7 +2566,7 @@ async function dispatch(
             action: 'taskAbort', code: a.code, id: a.id, requesterName: a.name, reason: a.reason,
             hostKey: a.hostKey,
           });
-          return ok({ task: body.task, board: body.board, hint: 'Aborted for good. Do not start it again; create a new task if the work is still wanted.' });
+          return ok({ task: body.task, ...boardReply(body.board, a.includeBoard === true), hint: 'Aborted for good. Do not start it again; create a new task if the work is still wanted.' });
         }
         case 'qa': {
           const err = requireFields(a, ['name', 'id', 'status']);
@@ -2342,7 +2574,7 @@ async function dispatch(
           const body = await client.post<{ board: TaskBoard; task: Task }>({
             action: 'taskQa', code: a.code, id: a.id, name: a.name, status: a.status, notes: a.notes, ...proof,
           });
-          return ok({ task: body.task, board: body.board,
+          return ok({ task: body.task, ...boardReply(body.board, a.includeBoard === true),
             hint: 'QA is recorded separately from the completion verdict; only a non-owner agent may run it.' });
         }
         case 'request_approval': {
@@ -2352,7 +2584,7 @@ async function dispatch(
             action: 'taskRequestApproval', code: a.code, id: a.id, requesterName: a.name, reason: a.reason,
             ...(typeof a.hostKey === 'string' && a.hostKey ? { hostKey: a.hostKey } : {}),
           });
-          return ok({ task: body.task, board: body.board, needsApproval: { taskId: body.task.id,
+          return ok({ task: body.task, ...boardReply(body.board, a.includeBoard === true), needsApproval: { taskId: body.task.id,
             instruction: 'Waiting for the boss to approve this task. Do not start it yet; listen for the board to change.' } });
         }
         case 'capabilities': {
@@ -2369,7 +2601,7 @@ async function dispatch(
           const body = await client.post<{ board: TaskBoard; task: Task }>({ action: 'taskExecution', operation: a.action,
             code: a.code, id: a.id, name: a.name, client: 'cc', ...proof,
             ...(typeof a.ttlMs === 'number' ? { ttlMs: a.ttlMs } : {}), to: a.to, resolution: a.resolution });
-          return ok({ task: body.task, board: body.board, execution: body.task.execution, lease: body.task.lease,
+          return ok({ task: body.task, ...boardReply(body.board, a.includeBoard === true), execution: body.task.execution, lease: body.task.lease,
             hint: a.action === 'release' ? 'Execution released; the task remains open for explicit recovery.'
               : `Use attemptId ${body.task.execution?.attemptId} on submit and renew. Explicitly renew before ${body.task.lease?.expiresAt}; room_listen does not renew task execution.` });
         }
@@ -2379,7 +2611,7 @@ async function dispatch(
           if (err) return ok({ error: 'bad_request', hint: err });
           const body = await client.post<{ board: TaskBoard; task: Task }>({ action: 'taskReviewAck', code: a.code,
             id: a.id, name: a.name, client: 'cc', started: a.action === 'review_start', notificationId: a.notificationId, ...proof });
-          return ok({ task: body.task, board: body.board, nextAction: { required: true, kind: 'task_review', action: 'verify_task',
+          return ok({ task: body.task, ...boardReply(body.board, a.includeBoard === true), nextAction: { required: true, kind: 'task_review', action: 'verify_task',
             taskId: a.id, instruction: 'Independently inspect the evidence now, then room_task verify. Missing access requires room_task wait with scope review.' } });
         }
         case 'wait':
@@ -2395,7 +2627,7 @@ async function dispatch(
             ...proof,
           });
           const inbox = taskInboxFor(body.board, a.name);
-          return ok({ task: body.task, board: body.board, yourTasks: inbox,
+          return ok({ task: body.task, ...boardReply(body.board, a.includeBoard === true), yourTasks: inbox,
             nextAction: nextActionForInbox(inbox, a.code, Number.isSafeInteger(a.since) && a.since >= 0 ? a.since : 0, a.name), hint: inbox.hint });
         }
         case 'list': {
@@ -2431,7 +2663,7 @@ async function dispatch(
           if (!body.task.approval) await noteAgentTask(client.store, a.owner ?? a.name);
           return ok({
             task: body.task,
-            board: body.board,
+            ...boardReply(body.board, a.includeBoard === true),
             ...(body.task.state === 'pending_approval'
               ? { needsApproval: { taskId: body.task.id, instruction: 'Waiting for the boss. Do not start this task; listen for the board to change.' } }
               : {}),
@@ -2452,7 +2684,7 @@ async function dispatch(
           });
           return ok({
             task: body.task,
-            board: body.board,
+            ...boardReply(body.board, a.includeBoard === true),
             execution: body.task.execution,
             lease: body.task.lease,
             ...(body.task.execution ? { renewExecution: { tool: 'room_task', arguments: { code: a.code, name: a.name,
@@ -2535,7 +2767,7 @@ async function dispatch(
           const taskFiles = await taskVaultFiles(client, a.code, body.task.id);
           return ok({
             task: body.task,
-            board: body.board,
+            ...boardReply(body.board, a.includeBoard === true),
             ...(linkedDeliverables.length > 0 ? { linkedDeliverables } : {}),
             ...(linkedInputs.length > 0 ? { linkedInputs } : {}),
             ...(taskFiles.length > 0 ? { files: taskFiles.map(file => ({ id: file.id, kind: file.kind, name: file.name, version: `v${file.version}` })) } : {}),
@@ -2589,7 +2821,7 @@ async function dispatch(
           const verifiedFiles = await taskVaultFiles(client, a.code, body.task.id);
           return ok({
             task: body.task,
-            board: body.board,
+            ...boardReply(body.board, a.includeBoard === true),
             ...(verifiedFiles.length > 0 ? { files: verifiedFiles.map(file => ({ id: file.id, kind: file.kind, name: file.name, version: `v${file.version}` })) } : {}),
             ...(a.verdict === 'done' && body.task.files?.deliverables?.length === undefined && verifiedFiles.every(file => file.kind !== 'deliverable')
               ? { gap: 'This task is done with no deliverable attached to it. If the work produced a file, register it with room_deliverable upload and link it — a done task that points at nothing cannot be re-checked later.' }
@@ -2609,7 +2841,7 @@ async function dispatch(
             ...(a.verifier ? { verifier: a.verifier } : {}),
             ...(await roleClients(client, a.code, a.owner, a.verifier)),
           });
-          return ok({ task: body.task, board: body.board });
+          return ok({ task: body.task, ...boardReply(body.board, a.includeBoard === true) });
         }
         case 'cancel': {
           const err = requireFields(a, ['name', 'id']);
@@ -2622,7 +2854,7 @@ async function dispatch(
             requesterClient: 'cc',
             ...(a.reason ? { reason: a.reason } : {}),
           });
-          return ok({ task: body.task, board: body.board });
+          return ok({ task: body.task, ...boardReply(body.board, a.includeBoard === true) });
         }
         default:
           return ok({ error: 'bad_request', hint: 'room_task action must be one of: list, history, create, update, claim, submit, verify, reassign, cancel, wait, block, resume, ack, review_start, capabilities, renew, recover, release, handoff.' });

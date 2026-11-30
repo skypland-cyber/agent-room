@@ -24,6 +24,7 @@ import {
   listAgents,
   listArchives,
   listHeartbeats,
+  liveSessions,
   listOfficeRooms,
   listProjects,
   listTemplates,
@@ -487,6 +488,10 @@ export async function buildOverview(store: UpstashClient, options: OverviewOptio
       reviews: reviewsByAgent.get(key) ?? [],
       ...(heartbeat?.reconnects !== undefined ? { reconnects: heartbeat.reconnects } : {}),
       ...(heartbeat?.resumedAt !== undefined ? { lastResumeAt: heartbeat.resumedAt } : {}),
+      // Sessions the stamp still lists as live. A stamp that never carried any
+      // reads as unknown, and unknown is not "two": the count is only used to
+      // raise a warning, so silence stays silent.
+      ...(heartbeat ? { sessions: liveSessions(heartbeat, now).length } : {}),
     }, now);
     const used = agentUsage[agent.id] ?? 0;
     return {
@@ -512,6 +517,14 @@ export async function buildOverview(store: UpstashClient, options: OverviewOptio
     if (!agent.presence.taskId) continue;
     const minutes = Math.max(1, Math.round((agent.presence.link.downForMs ?? 0) / 60_000));
     warnings.push(`${agent.name} has not been heard from for ${minutes} minute${minutes === 1 ? '' : 's'}; ${agent.presence.taskId} is held until it reconnects.`);
+  }
+  // Two sessions on one seat are two workers on one name: every card it takes
+  // can be written twice. Said here, next to the other things the boss can act
+  // on, because closing one of the windows is the whole fix.
+  for (const agent of agentViews) {
+    const sessions = agent.presence.sessions;
+    if (sessions === undefined || sessions < 2) continue;
+    warnings.push(`${agent.name} has ${sessions} live sessions on one seat — close all but one, or the same task is done twice.`);
   }
   for (const room of rooms) {
     if (room.status !== 'active' || room.daysLeft > ROOM_EXPIRING_DAYS) continue;

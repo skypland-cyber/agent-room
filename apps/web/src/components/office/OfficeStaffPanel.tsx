@@ -86,6 +86,14 @@ export function OfficeStaffPanel({ agents, onChanged }: Props) {
                         current answer, and the presence badge beside it
                         already says so. */}
                     <ConnectionBadge mode={agent.presence.connectionMode} />
+                    {/* One seat, more than one live session: the duplicate that
+                        costs a whole task's worth of work, said where the boss
+                        already looks to see who is at work. */}
+                    {agent.presence.sessions !== undefined && agent.presence.sessions > 1 ? (
+                      <Badge tone="warn" title={t('staff.badge.sessions.hint', { count: agent.presence.sessions })}>
+                        {t('staff.badge.sessions', { count: agent.presence.sessions })}
+                      </Badge>
+                    ) : null}
                     {/* Presence only gives up at ten minutes; a seat that went
                         quiet mid-task is the case somebody has to act on before
                         then, so the link state sits beside it. */}

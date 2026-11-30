@@ -100,6 +100,10 @@ export function warningText(warning: string): string {
   // work still on its board.
   const handoff = warning.match(/Room ([A-Z0-9-]+) expires in (\d+) days? with (\d+) open tasks? — hand the room over to keep them\./);
   if (handoff) return t('warning.handoffDue', { code: handoff[1] ?? '', count: handoff[2] ?? '0', open: handoff[3] ?? '0' });
+  // Two live sessions on one seat: closing one of the windows is the whole fix,
+  // and until it is closed every task that seat takes can be written twice.
+  const duplicate = warning.match(/(.+?) has (\d+) live sessions on one seat/);
+  if (duplicate) return t('warning.duplicateSession', { name: duplicate[1] ?? '', count: duplicate[2] ?? '2' });
   // A seat that went quiet mid-task: the stamp is stale, the board is not.
   const quiet = warning.match(/(.+?) has not been heard from for (\d+) minutes?; ([A-Z]-\d+) is held until it reconnects\./);
   if (quiet) return t('warning.agentQuiet', { name: quiet[1] ?? '', minutes: quiet[2] ?? '0', task: quiet[3] ?? '' });

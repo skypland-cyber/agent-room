@@ -216,4 +216,56 @@ describe('the presence a card produces', () => {
     expect(gone.presence.status).toBe('offline');
     expect(gone.presence.connectionMode).toBeUndefined();
   });
+
+  // One seat is one worker. Two live sessions under one name duplicate every
+  // task that seat takes (2026-11-30: the same document written twice by two
+  // Claude sessions on one seat), so the floor counts them off the stamp the
+  // seat already writes and the dashboard says it before the bill does.
+  it('counts live sessions on one seat and warns only while there really are two', async () => {
+    const cookie = await signIn();
+    const seeded = await seedCard(cookie);
+    const now = Date.now();
+    const read = async () => {
+      const res = await call('overview', { freshness: 'fresh' }, cookie);
+      return {
+        alpha: res.jsonBody.overview.agents.find((agent: { name: string }) => agent.name === 'Alpha'),
+        warnings: res.jsonBody.overview.warnings as string[],
+      };
+    };
+    const { recordAgentHeartbeat } = await import('@agent-room/upstash-client');
+    const { createRemoteRoomClient } = await import('./_mcpRoomClient.js');
+    const client = createRemoteRoomClient(undefined);
+
+    await seeded.hold({ state: 'in_progress', owner: 'Alpha', ownerClient: 'cc', title: '응답 캐시' });
+    await recordAgentHeartbeat(client.store, {
+      name: 'Alpha', roomCode: seeded.code, at: now, throttleMs: 0, sessionId: 's_one',
+    });
+    expect((await read()).alpha.presence.sessions).toBeUndefined();
+
+    await recordAgentHeartbeat(client.store, {
+      name: 'Alpha', roomCode: seeded.code, at: now + 1_000, throttleMs: 0, sessionId: 's_two',
+    });
+    const both = await read();
+    expect(both.alpha.presence.sessions).toBe(2);
+    expect(both.warnings.join('\n')).toMatch(/Alpha has 2 live sessions on one seat/);
+
+    // The old session goes quiet past the live window: one worker again, and the
+    // warning goes with it.
+    findHeartbeat(fake, 'alpha', { at: now + 1_000, sessions: { s_one: now - 10 * 60_000, s_two: now + 1_000 } });
+    const stale = await read();
+    expect(stale.alpha.presence.sessions).toBeUndefined();
+    expect(stale.warnings.join('\n')).not.toMatch(/live sessions/);
+
+    // A seat that is offline keeps neither: "two windows were open" is a claim
+    // about right now.
+    findHeartbeat(fake, 'alpha', { at: now - 20 * 60_000, sessions: { s_one: now - 20 * 60_000, s_two: now - 19 * 60_000 } });
+    const offline = await read();
+    expect(offline.alpha.presence.status).toBe('offline');
+    expect(offline.alpha.presence.sessions).toBeUndefined();
+  });
 });
+
+/** Rewrite a seat's heartbeat stamp in place (the store is the only writer). */
+function findHeartbeat(fake: FakeRedis, name: string, stamp: Record<string, unknown>): void {
+  fake.store.set(`office:v1:heartbeat:${name}`, JSON.stringify(stamp));
+}

@@ -30,11 +30,16 @@ function agent(
   name: string,
   status: OfficeAgentView['presence']['status'],
   connectionMode?: OfficeAgentView['presence']['connectionMode'],
+  sessions?: number,
 ): OfficeAgentView {
   return {
     id, name, role: `${name} role`, tags: ['copy'], dailyTaskLimit: 20, requiresApproval: false,
     paused: status === 'paused', enabled: true, createdAt: now, updatedAt: now, createdBy: 'owner',
-    presence: { status, label: status, heartbeatAgeMs: 30_000, ...(connectionMode ? { connectionMode } : {}) },
+    presence: {
+      status, label: status, heartbeatAgeMs: 30_000,
+      ...(connectionMode ? { connectionMode } : {}),
+      ...(sessions !== undefined ? { sessions } : {}),
+    },
     tasksToday: 2, remainingToday: 18,
   };
 }
@@ -237,6 +242,14 @@ describe('office screens render', () => {
     expect(html).toContain('외부 접속');
     expect(html.match(/망고 대행/g)).toHaveLength(1);
     expect(html.match(/외부 접속/g)).toHaveLength(2);
+  });
+
+  it('counts two live sessions on one seat where the boss looks at the staff', () => {
+    const roster = [...agents.slice(0, 4), agent('ag_6', 'Double', 'idle', 'external', 2)];
+    const html = renderToStaticMarkup(<OfficeStaffPanel agents={roster} onChanged={() => undefined} />);
+    // One badge, on the seat that has two — not on the four that have one.
+    expect(html.match(/세션 2개/g)).toHaveLength(1);
+    expect(html).toContain('같은 좌석에 세션이 2개 붙어 있습니다');
   });
 
   it('renders projects with memory and instructions', () => {

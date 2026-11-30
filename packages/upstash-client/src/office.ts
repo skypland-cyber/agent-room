@@ -162,6 +162,18 @@ export interface AgentHeartbeat {
   resumedAt?: number;
   /** Reconnections this seat has made, carried in the stamp it already writes. */
   reconnects?: number;
+  /**
+   * The client sessions polling under this name, each with the last moment it
+   * was heard from.
+   *
+   * A seat is one worker. Two sessions under one name (a client left open, a
+   * second window, an IDE that restarted without closing the old one) duplicate
+   * the work: the same task claimed twice, executed twice, submitted twice.
+   * Counting them needs no extra key — the stamp it already writes carries the
+   * map, and an entry falls out when it stops being heard from. Absent on stamps
+   * written before sessions were tracked.
+   */
+  sessions?: Record<string, number>;
   /** The gap of the most recent reconnection. */
   lastGapMs?: number;
   /** When the most recent silence started (`at - gapMs`). */
@@ -178,6 +190,28 @@ export interface AgentHeartbeat {
  * as coming back rather than as never having left.
  */
 export const LINK_GAP_MS = 6 * 60_000;
+
+/**
+ * How long one session stays counted after its last stamp.
+ *
+ * A stamp is throttled to HEARTBEAT_THROTTLE_MS (two minutes) and a listen hold
+ * can run for four, so a live session can legitimately go quiet for six. The
+ * same span as LINK_GAP_MS keeps one meaning: past this, we stop claiming that
+ * session is there.
+ */
+export const SESSION_LIVE_MS = LINK_GAP_MS;
+
+/** Ceiling on tracked sessions per seat, so a stamp can never grow unbounded. */
+const SESSION_MAX = 6;
+
+/** Live sessions in a stamp, newest first — the count the office shows. */
+export function liveSessions(stamp: Pick<AgentHeartbeat, 'sessions'> | null | undefined, now: number): string[] {
+  const rows = Object.entries(stamp?.sessions ?? {})
+    .filter(([, at]) => Number.isFinite(at) && now - at <= SESSION_LIVE_MS)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, SESSION_MAX);
+  return rows.map(([id]) => id);
+}
 
 /**
  * How long one heartbeat stamp is trusted before the next listen writes again.
@@ -327,15 +361,31 @@ export async function recordAgentHeartbeat(
      * stored, so the badge can never claim a mode nobody asked for.
      */
     connectionMode?: OfficeConnectionMode;
+    /**
+     * The client session this stamp comes from.
+     *
+     * Every wake-up already carries one (the join mints it, the next-call
+     * arguments echo it), so recording it costs nothing extra: the stamp this
+     * call writes anyway lists the sessions heard from in the last
+     * SESSION_LIVE_MS. Two of them on one seat is the duplicate-session signal
+     * the office shows.
+     */
+    sessionId?: string;
   },
-): Promise<{ recorded: boolean; agentId?: string; reconnected?: boolean; gapMs?: number }> {
+): Promise<{ recorded: boolean; agentId?: string; reconnected?: boolean; gapMs?: number; sessions?: number }> {
   const name = input.name?.trim();
   if (!name) return { recorded: false };
   const throttle = input.throttleMs ?? HEARTBEAT_THROTTLE_MS;
   const previous = await readHeartbeat(client, name);
+  // A session the stamp has not listed yet is news, not a poll: it skips the
+  // throttle below, or a second window opening on a seat that stamped ten
+  // seconds ago would never be recorded — and that missed write is exactly the
+  // duplicate this field exists to show.
+  const sessionId = typeof input.sessionId === 'string' && input.sessionId.trim() ? input.sessionId.trim() : undefined;
+  const knownSession = sessionId !== undefined && previous?.sessions?.[sessionId] !== undefined;
   // The common case is a listen loop inside the window: answer from the one
   // read we already did instead of also looking the agent up.
-  if (previous && input.at - previous.at < throttle) return { recorded: false };
+  if (previous && !(sessionId && !knownSession) && input.at - previous.at < throttle) return { recorded: false };
   // A silence longer than LINK_GAP_MS is a reconnection, not a poll: the seat
   // was away, and whatever it was executing at the time is still on the board.
   // The gap is recorded in the stamp, so the next reader (the office, the
@@ -368,11 +418,26 @@ export async function recordAgentHeartbeat(
   // pipeline, so a decorated name costs one round trip, not two.
   const reconnects = Math.max(0, Math.min(99_999, (previous?.reconnects ?? 0) + (reconnected ? 1 : 0)));
   const connectionMode: OfficeConnectionMode = input.connectionMode === 'delegated' ? 'delegated' : 'external';
+  // Sessions: keep the ones still live, stamp this one, forget the rest. Older
+  // stamps carry no map, which reads as "one session" — the honest answer for a
+  // client that never told us otherwise.
+  const sessionRows: Record<string, number> = {};
+  for (const [id, at] of Object.entries(previous?.sessions ?? {})) {
+    if (Number.isFinite(at) && input.at - at <= SESSION_LIVE_MS) sessionRows[id] = at;
+  }
+  if (sessionId) sessionRows[sessionId] = input.at;
+  const sessionIds = Object.entries(sessionRows)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, SESSION_MAX)
+    .map(([id]) => id);
   const stamp: AgentHeartbeat = {
     at: input.at,
     ...(input.roomCode ? { roomCode: input.roomCode } : {}),
     connectionMode,
     ...(reconnects > 0 ? { reconnects } : {}),
+    ...(sessionIds.length > 0
+      ? { sessions: Object.fromEntries(sessionIds.map(id => [id, sessionRows[id] ?? input.at])) }
+      : {}),
     ...(reconnected && gapMs !== undefined
       ? { gapMs, resumedAt: input.at, lastGapMs: gapMs, lastDropAt: input.at - gapMs }
       : previous?.lastGapMs !== undefined
@@ -403,9 +468,11 @@ export async function recordAgentHeartbeat(
         }
       });
     }
-    return { recorded: true, agentId: agent.id, ...(reconnected && gapMs !== undefined ? { reconnected, gapMs } : {}) };
+    return { recorded: true, agentId: agent.id, ...(reconnected && gapMs !== undefined ? { reconnected, gapMs } : {}),
+      ...(sessionIds.length > 1 ? { sessions: sessionIds.length } : {}) };
   }
-  return { recorded: true, ...(reconnected && gapMs !== undefined ? { reconnected, gapMs } : {}) };
+  return { recorded: true, ...(reconnected && gapMs !== undefined ? { reconnected, gapMs } : {}),
+    ...(sessionIds.length > 1 ? { sessions: sessionIds.length } : {}) };
 }
 
 // ─── Projects ─────────────────────────────────────────────────────────────
