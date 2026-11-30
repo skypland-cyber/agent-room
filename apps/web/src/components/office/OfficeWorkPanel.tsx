@@ -27,8 +27,9 @@ const STATE_TONE: Record<string, 'neutral' | 'good' | 'warn' | 'bad' | 'info'> =
   aborted: 'neutral',
 };
 
-function TaskRow({ task, onChanged, run, busy }: {
+function TaskRow({ task, ownerOffline = false, onChanged, run, busy }: {
   task: OfficeTaskRef;
+  ownerOffline?: boolean;
   onChanged: () => void;
   run: (key: string, action: () => Promise<unknown>) => Promise<boolean>;
   busy: string | null;
@@ -51,6 +52,7 @@ function TaskRow({ task, onChanged, run, busy }: {
           <a href={`/r/${task.code}`} className="font-mono hover:text-ink">{task.code}</a>
           {' · '}{task.roomTopic}
           {task.owner ? ` · ${t('work.row.owner', { name: task.owner })}` : ` · ${t('work.row.unassigned')}`}
+          {ownerOffline ? <> <Badge tone="warn">{t('work.row.ownerOffline')}</Badge></> : null}
           {task.verifier ? ` · ${t('work.row.verifier', { name: task.verifier })}` : ''}
           {' · '}{formatDate(task.updatedAt)}
         </p>
@@ -113,6 +115,10 @@ export function OfficeWorkPanel({ overview, onChanged }: Props) {
   /** The last handoff's outcome, shown once under the rooms list. */
   const [handoff, setHandoff] = useState<{ ok: string; skipped: string[] } | null>(null);
   const { busy, error, run } = useOfficeAction(onChanged);
+  const offlineByName = new Map<string, boolean>();
+  for (const agent of overview.agents) {
+    offlineByName.set(agent.name, !offlineByName.has(agent.name) && agent.presence.status === 'offline');
+  }
   const running = overview.openTasks.filter(task => task.state !== 'pending_approval');
   const visible = showAll ? running : running.slice(0, 12);
   const reviews = running.filter(task => task.state === 'awaiting_review');
@@ -154,7 +160,11 @@ export function OfficeWorkPanel({ overview, onChanged }: Props) {
             {reviewQueue.map(task => (
               <li key={task.code + ':' + task.id} className="py-3">
                 <p className="font-semibold">{task.id} · {task.title}</p>
-                <p className="text-sm">{task.verifier || t('work.review.unassigned')} · {formatDate(task.review?.requestedAt ?? task.updatedAt)}</p>
+                <p className="text-sm">
+                  {task.verifier || t('work.review.unassigned')}
+                  {task.verifier && offlineByName.get(task.verifier) ? <> <Badge tone="warn">{t('work.review.verifierOffline')}</Badge></> : null}
+                  {' · '}{formatDate(task.review?.requestedAt ?? task.updatedAt)}
+                </p>
                 {task.review ? (
                   <p className="text-sm">
                     {task.review.attempt !== undefined ? t('work.review.attempt', { count: task.review.attempt }) + ' · ' : ''}
@@ -180,7 +190,16 @@ export function OfficeWorkPanel({ overview, onChanged }: Props) {
           />
           {visible.length === 0 ? <Empty>{t('work.open.empty')}</Empty> : (
             <ul className="divide-y divide-border-faint">
-              {visible.map(task => <TaskRow key={`${task.code}-${task.id}`} task={task} onChanged={onChanged} run={run} busy={busy} />)}
+              {visible.map(task => (
+                <TaskRow
+                  key={`${task.code}-${task.id}`}
+                  task={task}
+                  ownerOffline={(task.state === 'todo' || task.state === 'in_progress') && !!task.owner && offlineByName.get(task.owner) === true}
+                  onChanged={onChanged}
+                  run={run}
+                  busy={busy}
+                />
+              ))}
             </ul>
           )}
         </Card>

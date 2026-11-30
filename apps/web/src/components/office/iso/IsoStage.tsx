@@ -232,7 +232,8 @@ export function IsoStage(props: IsoStageProps) {
   const visibleAtRef = useRef(0);
   const [hint, setHint] = useState<string | null>(null);
   const fullscreen = useStageFullscreen();
-  const full = fullscreen.active || mode === 'observe';
+  const full = fullscreen.active;
+  const observing = mode === 'observe';
 
   // The boss's avatar: its position changes sixty times a second, so it lives in
   // a ref; only the two facts the HTML shows are state.
@@ -767,6 +768,8 @@ export function IsoStage(props: IsoStageProps) {
         return;
       }
       if (event.key === ' ' || event.key === 'Enter' || event.key === 'e' || event.key === 'E') {
+        // Keep native activation available to the page tabs and stage controls.
+        if ((event.key === ' ' || event.key === 'Enter') && target?.closest('button, a[href]')) return;
         const near = nearRef.current;
         if (!near) return;
         event.preventDefault();
@@ -863,8 +866,12 @@ export function IsoStage(props: IsoStageProps) {
 
   const shellClass = full
     ? 'fixed inset-0 z-50 flex h-[100dvh] flex-col overflow-hidden bg-[#05080d]'
-    : 'relative flex flex-col overflow-hidden rounded-2xl border border-border bg-[#070b11] shadow-card';
-  const stageClass = full ? 'relative min-h-0 flex-1' : 'relative h-[340px] sm:h-[420px] xl:h-[560px]';
+    : `relative flex flex-col overflow-hidden rounded-2xl border border-border bg-[#070b11] shadow-card${observing ? ' isolate' : ''}`;
+  const stageClass = full
+    ? 'relative min-h-0 flex-1'
+    : observing
+      ? 'relative h-[clamp(420px,78dvh,820px)]'
+      : 'relative h-[340px] sm:h-[420px] xl:h-[560px]';
 
   return (
     <div
