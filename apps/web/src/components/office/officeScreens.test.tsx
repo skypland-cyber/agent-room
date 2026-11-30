@@ -93,6 +93,32 @@ const overview = {
 } satisfies OfficeOverview;
 
 describe('office screens render', () => {
+  it('shows offline badges only for unambiguous active assignments', () => {
+    const html = renderToStaticMarkup(
+      <OfficeWorkPanel
+        overview={{
+          ...overview,
+          agents: [...agents, agent('ag_6', 'Duplicate', 'offline'), agent('ag_7', 'Duplicate', 'idle')],
+          openTasks: [
+            taskRef('T-11', 'todo', { owner: 'Codex' }),
+            taskRef('T-12', 'in_progress', { owner: 'GPT' }),
+            taskRef('T-13', 'in_progress', { owner: 'Missing' }),
+            taskRef('T-14', 'in_progress', { owner: 'Duplicate' }),
+            taskRef('T-15', 'done', { owner: 'Codex' }),
+            taskRef('T-16', 'awaiting_review', { owner: 'Codex', verifier: 'Codex' }),
+            taskRef('T-17', 'awaiting_review', { verifier: 'GPT' }),
+          ],
+        }}
+        onChanged={() => undefined}
+      />,
+    );
+    const rows = html.match(/<li\b[^>]*>[\s\S]*?<\/li>/g) ?? [];
+    expect(rows.filter(row => row.includes('담당자 오프라인'))).toHaveLength(1);
+    expect(rows.find(row => row.includes('담당자 오프라인'))).toContain('T-11 title');
+    expect(rows.filter(row => row.includes('검수자 오프라인'))).toHaveLength(1);
+    expect(rows.find(row => row.includes('검수자 오프라인'))).toContain('T-16 title');
+  });
+
   it('renders the virtual office in observation mode by default', () => {
     const html = renderToStaticMarkup(
       <ControlCenter
@@ -103,11 +129,12 @@ describe('office screens render', () => {
         onOpenTab={() => undefined}
       />,
     );
-    // The floor itself, full screen and without the management panels.
+    // Observation enlarges the floor inside the page, without the management panels.
     expect(html).toContain('<canvas');
     expect(html).toContain('가상 오피스 관찰');
     expect(html).toContain('AI 직원 5명');
-    expect(html).toContain('fixed inset-0');
+    expect(html).toContain('h-[clamp(420px,78dvh,820px)]');
+    expect(html).not.toContain('fixed inset-0 z-50 flex h-[100dvh]');
     // The game HUD: the camera, the minimap, the light, the way back to the menus.
     expect(html).toContain('확대');
     expect(html).toContain('축소');
