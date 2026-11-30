@@ -16,6 +16,20 @@ Vercel Hobby 함수는 실행 60초, 바이너리 없음, 본문 4.5MB 제한이
 서명 URL로 재생·다운로드한다. 대본·자막·SNS 문구·검수는 순수 함수
 (`packages/shared/src/shorts.ts`)라서 API가 밀리초에 끝낸다.
 
+## 영상은 함수를 거치지 않는다 (4.5MB → 25MB)
+
+가장 먼저 고친 것은 이 부분이다. 함수의 요청 본문 상한이 4.5MB인데 업로드 허용치는
+25MB였으므로, 4.5MB를 넘는 영상은 함수가 실행되기 전에 플랫폼에서 잘렸다.
+
+- 워커는 `POST /api/files?op=shorts-upload` 로 **토큰만** 받는다. 그 토큰은 이 작업의
+  파일 경로 하나(`shorts/<jobId>/video.mp4`), 25MB 상한, 1시간 유효로 묶여 있다.
+- 영상·포스터 바이트는 워커 PC에서 Vercel Blob로 **직접** 올라간다. 함수는 바이트를
+  보지 않는다. 추가 비용은 없다(이미 쓰는 Blob).
+- `shorts.worker.complete` 는 본문이 알려 준 크기를 믿지 않고, 저장소의 객체를 직접
+  확인해 크기와 포스터 유무를 읽는다. 업로드가 없으면 404 `upload_not_found`.
+- 저장소가 직접 업로드를 지원하지 않는 배포(R2 등)면 `upload: 'form'` 으로 떨어지고,
+  그 경로는 함수를 지나므로 실제 상한은 4MB다. 이때 25MB 영상은 올라가지 않는다.
+
 ## 한 번만 준비하면 되는 것
 
 1. **Vercel 환경변수** (선택): `SHORTS_WORKER_TOKEN` — 16자 이상 임의 문자열.
@@ -33,9 +47,26 @@ $env:ADMIN_PASSWORD="…"      # 또는 $env:SHORTS_WORKER_TOKEN="…"
 npm run shorts:worker
 ```
 
-워커는 20초마다 대기열을 확인하고, 작업이 있으면 가져가 렌더링한 뒤 업로드한다.
-`--once` 는 한 번만, `--job shp_xxx` 는 지정 작업만, `--job-file job.json` 은
-서버 없이 로컬 렌더(점검용)다.
+워커는 대기열을 확인하고, 작업이 있으면 가져가 렌더링한 뒤 업로드한다. `--once` 는
+한 번만, `--job shp_xxx` 는 지정 작업만, `--job-file job.json` 은 서버 없이 로컬
+렌더(점검용)다.
+
+### 빈 대기열은 1명령이다
+
+처음 판은 20초마다 `SMEMBERS` + 잡마다 `GET` 으로 대기열 전체를 읽었다. 완료된 잡도
+집합에 남아 최대 200개였으므로, 유휴 상태로 하루를 켜 두면 claim 경로만 약 87만
+명령(월 무료 한도 50만)이었다. 지금은:
+
+- 대기 중인 잡 id는 **Redis List 한 개**(`office:v1:shorts:queue`)에 있다.
+- 유휴 claim = `RPOP` **1명령**(빈 리스트면 nil).
+- 잡을 가져갈 때 = `RPOP` + `GET` + CAS(1) + `LPUSH`(inflight) ≈ 4명령.
+- 워커가 죽어 `rendering` 에 멈춘 잡은 `RPOP` 이 빈 동안 `LRANGE inflight` 로 찾아
+  다시 대기열에 넣는다(하트비트 15분, 3회까지). 그 뒤에는 실패로 표시해 무한 반복을
+  막는다.
+- 워커의 유휴 대기는 20초 → 40 → … → 5분으로 늘어난다. 작업이 오면 20초로 돌아온다.
+
+합치면 유휴 상태 하루 ~300명령 수준으로, 쇼츠 탭을 켜 두어도 다른 기능의 한도를
+잠식하지 않는다.
 
 ## 파이프라인
 
@@ -52,6 +83,27 @@ npm run shorts:worker
    게시는 사장님이 직접 하거나, 승인 뒤 "게시로 표시"로 기록한다. 자동 게시 없음.
 6. **성과분석** — 조회·클릭·판매·수익을 넣으면 클릭률·전환율·1,000회당 수익을 계산한다.
 
+## 링크 토큰과 로그
+
+- 재생·다운로드 링크는 서명 토큰을 쿼리스트링(`?shorts=…`)으로 받는다. `<a href>`
+  다운로드와 iOS Safari 재생이 이 형태를 요구하기 때문이다.
+- 토큰 TTL은 **30분**이다(이전 6시간). 화면은 목록/상세를 읽을 때마다 새 링크를
+  받으므로 30분이면 충분하고, 유출된 링크의 유효 창이 그만큼 줄어든다.
+- 쿼리스트링은 Vercel 액세스 로그에 남는다. TTL이 30분이므로 로그로 얻을 수 있는
+  것은 이미 만료된 링크뿐이지만, 링크를 캡처해 공개 게시물에 붙이는 일은 피한다.
+  이 사실을 여기 적어 두는 이유는, 로그를 볼 수 있는 사람과 링크를 받은 사람이
+  같은 사람인지 확인하지 않고서는 "안전하다"고 말할 수 없기 때문이다.
+
+## 외부 URL은 홉마다 검사한다
+
+- 상품 링크는 `coupang.com` 계열 호스트만 허용한다(`COUPANG_HOSTS`).
+- 리다이렉션은 자동 추적하지 않는다(`redirect: 'manual'`). 각 홉의 목적지가
+  허용 호스트인지, 그 이름이 사설/루프백/링크로컬 주소로 풀리지 않는지를 요청 **전에**
+  확인하고, 최대 2홉까지만 따라간다. 해석할 수 없는 이름은 실패로 본다.
+- 워커가 상품 이미지를 내려받을 때도 https + 공개 주소만 쓰고 리다이렉션을 따라가지
+  않으며, `image/*` 와 12MB 상한을 확인한다.
+- 어느 쪽이든 막히면 "직접 입력" 폼으로 이어진다. 파싱 실패는 오류가 아니라 정상 경로다.
+
 ## 규칙 (코드로 강제)
 
 - 경제적 이해관계 문구는 대본·자막·영상 화면·SNS 설명에 자동 삽입된다.
@@ -63,12 +115,12 @@ npm run shorts:worker
 ## 파일
 
 ```
-packages/shared/src/shorts.ts        규칙·타입 (순수 함수)
+packages/shared/src/shorts.ts        규칙·타입 (순수 함수), 저장 키·토큰 TTL 상수
 packages/shared/src/shorts.test.ts   규칙 테스트
-packages/upstash-client/src/shorts.ts 대기열 저장(CAS)
-api/_shorts.ts                       shorts.* 액션, 워커 표면, 서명 URL
+packages/upstash-client/src/shorts.ts 대기열 저장(문서 CAS + List 큐 + 복구)
+api/_shorts.ts                       shorts.* 액션, 워커 표면, 서명 URL, 업로드 토큰
 api/office.ts                        shorts.* 라우팅
-api/files.ts                         MP4 스트리밍(Range) + 워커 업로드
+api/files.ts                         MP4 스트리밍(Range) + 직접 업로드 토큰 + multipart 폴백
 apps/web/src/components/office/OfficeShortsStudio.tsx  화면
 scripts/shorts-worker.mjs            렌더 워커
 ```

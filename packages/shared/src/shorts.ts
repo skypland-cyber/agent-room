@@ -41,7 +41,47 @@ export const SHORTS_SPEC = { width: 1080, height: 1920, fps: 30, maxSeconds: 30,
 /** Free-tier shape of the queue: the brief asks for at most five a day. */
 export const SHORTS_DAILY_LIMIT = 5;
 export const SHORTS_MAX_JOBS = 200;
+
+/**
+ * A rendered 1080×1920 short of 15–30 seconds is 3–12 MB; 25 MB leaves room
+ * for a slow, high-bitrate render. The worker uploads the file straight to the
+ * object store, so no serverless request body has to carry it.
+ */
 export const SHORTS_MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
+/** A 540-wide JPEG poster: anything larger is not a poster. */
+export const SHORTS_POSTER_MAX_BYTES = 4 * 1024 * 1024;
+
+/**
+ * How long a signed video/poster link stays valid. Short enough that a token
+ * copied out of an access log is worthless, long enough to open a render and
+ * watch it to the end on a phone (the studio mints a fresh one on every read).
+ */
+export const SHORTS_FILE_TOKEN_TTL_MS = 30 * 60_000;
+
+/**
+ * A worker that has not reported progress for this long has died with the job
+ * in its hands; the queue takes the job back. A real render of a 30-second
+ * short is a few minutes, so this is generous.
+ */
+export const SHORTS_CLAIM_STALE_MS = 15 * 60_000;
+/** After this many stalled renders the job is failed instead of requeued again. */
+export const SHORTS_MAX_RENDER_ATTEMPTS = 3;
+
+/** Where one job's rendered file lives in the object store. */
+export function shortsStorageKey(jobId: string, kind: 'video' | 'poster'): string {
+  return `shorts/${jobId}/${kind === 'video' ? 'video.mp4' : 'poster.jpg'}`;
+}
+
+/**
+ * How the worker gets its file into storage:
+ *
+ *   'blob' — straight from the worker to Vercel Blob with a short-lived client
+ *            token; the function only signs, so the 4.5 MB request ceiling of
+ *            a serverless function never applies.
+ *   'form' — multipart through /api/files, which is capped by that ceiling and
+ *            exists for a deployment whose store has no direct upload.
+ */
+export type ShortsUploadMode = 'blob' | 'form';
 
 // ─── Product ──────────────────────────────────────────────────────────────
 
@@ -81,7 +121,14 @@ export class ShortsInputError extends Error {
   }
 }
 
-const COUPANG_HOSTS = new Set([
+/**
+ * The only hosts a product link may point at, before and after every redirect.
+ *
+ * A redirect is where a link changes its mind about where it goes, so the same
+ * list is checked again on each hop (`api/_shorts.ts`); nothing outside it may
+ * be requested with the server's network position.
+ */
+export const COUPANG_HOSTS = new Set([
   'coupang.com', 'www.coupang.com', 'm.coupang.com', 'link.coupang.com', 'partners.coupang.com',
 ]);
 
@@ -543,6 +590,8 @@ export interface ShortsJob {
   createdAt: number;
   updatedAt: number;
   status: ShortsJobStatus;
+  /** How many times a worker has taken this job (a stalled render is retried). */
+  renderAttempts?: number;
   product: ShortsProduct;
   script: ShortsScript;
   affiliateLink?: string;

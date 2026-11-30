@@ -40,9 +40,10 @@ import {
 import { blobStoreFailed, createBlobStore, vaultStorageKey } from './_blobStore.js';
 import { audit } from './_office.js';
 import { syncEvent } from './_notion/sync.js';
-import { SHORTS_MAX_UPLOAD_BYTES } from '@agent-room/shared';
 import { getShortsJob, updateShortsJob } from '@agent-room/upstash-client';
 import {
+  handleShortsUploadRequest,
+  ShortsApiError,
   shortsStorageKey,
   shortsWorkerAllowed,
   verifyShortsFileToken,
@@ -55,6 +56,12 @@ export const config = { api: { bodyParser: false }, maxDuration: 60 };
 // to cover a batch someone posts by hand. It is small on purpose: the body is
 // buffered in memory, and Vercel caps it at 4.5 MB anyway.
 const MAX_MULTIPART_BYTES = VAULT_INLINE_MAX_BYTES * 4;
+
+// Vercel refuses a request body over 4.5 MB before the function is even called,
+// so the form path can never carry a 25 MB render. The worker sends its file
+// straight to the object store instead (`POST /api/files?op=shorts-upload`
+// hands it a token); this ceiling is what can actually arrive here.
+const SHORTS_FORM_BODY_MAX_BYTES = 4 * 1024 * 1024; // 4 MB, with multipart room
 
 function applyCors(res: VercelResponse): void {
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -90,6 +97,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       return;
     }
     const body = (typeof req.body === 'string' ? JSON.parse(req.body) : req.body) as Record<string, unknown>;
+    const query = req.query ?? {};
+    const op = Array.isArray(query.op) ? query.op[0] : query.op;
+    if (op === 'shorts-upload') {
+      // The worker's direct upload: this function only signs the token, the
+      // bytes go from the worker to the store.
+      const { store } = createRemoteRoomClient(undefined);
+      await handleShortsUploadRequest(store, body, req, res);
+      return;
+    }
     await handleAction(body, req, res);
   } catch (error) {
     sendError(res, error);
@@ -98,6 +114,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
 
 function sendError(res: VercelResponse, error: unknown): void {
   if (error instanceof VaultRequestError) {
+    res.status(error.status).json({ error: error.code, message: error.message });
+    return;
+  }
+  if (error instanceof ShortsApiError) {
     res.status(error.status).json({ error: error.code, message: error.message });
     return;
   }
@@ -235,9 +255,12 @@ async function handleShortsDownload(req: VercelRequest, res: VercelResponse, raw
 async function handleShortsUpload(req: VercelRequest, res: VercelResponse, boundary: string): Promise<void> {
   let body: Buffer;
   try {
-    body = await readRequestBody(req, SHORTS_MAX_UPLOAD_BYTES + 1024 * 1024);
+    body = await readRequestBody(req, SHORTS_FORM_BODY_MAX_BYTES);
   } catch (error) {
-    res.status(413).json({ error: 'body_too_large', message: error instanceof Error ? error.message : 'Request body too large.' });
+    res.status(413).json({
+      error: 'body_too_large',
+      message: error instanceof Error ? error.message : `Maximum ${SHORTS_FORM_BODY_MAX_BYTES} bytes per request.`,
+    });
     return;
   }
   const parts = parseMultipart(body, boundary);
@@ -252,8 +275,13 @@ async function handleShortsUpload(req: VercelRequest, res: VercelResponse, bound
     res.status(400).json({ error: 'empty_file', message: 'The uploaded file is empty.' });
     return;
   }
-  if (file.data.length > SHORTS_MAX_UPLOAD_BYTES) {
-    res.status(413).json({ error: 'file_too_large', message: `Maximum ${SHORTS_MAX_UPLOAD_BYTES} bytes per file.` });
+  if (file.data.length > SHORTS_FORM_BODY_MAX_BYTES) {
+    // A render this size has to go straight to the store; the function would
+    // not have been called at all had the platform limit been exceeded.
+    res.status(413).json({
+      error: 'file_too_large',
+      message: `Maximum ${SHORTS_FORM_BODY_MAX_BYTES} bytes through this function. Larger renders upload directly to storage.`,
+    });
     return;
   }
   if (kind === 'video' && file.data.length < 1024) {

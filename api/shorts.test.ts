@@ -3,11 +3,30 @@
 // the daily cap, the QA gate on approval, and a worker token that cannot touch
 // anything a session owns.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { SHORTS_DISCLOSURE, SHORTS_DAILY_LIMIT } from '@agent-room/shared';
+import { SHORTS_DISCLOSURE, SHORTS_DAILY_LIMIT, SHORTS_FILE_TOKEN_TTL_MS } from '@agent-room/shared';
 import { installFakeRedis, type FakeRedis } from '../packages/upstash-client/test/fakeRedis.js';
+import { resetBlobStoreCache } from './_blobStore.js';
+import {
+  addressIsPrivate,
+  coupangHopRefusal,
+  previewCoupangProduct,
+  verifyShortsFileToken,
+} from './_shorts.js';
+
+// The object store is reached through @vercel/blob; these tests never talk to
+// Vercel, they decide what `head` answers.
+const blobHead = vi.hoisted(() => vi.fn());
+vi.mock('@vercel/blob', () => ({
+  head: blobHead,
+  put: vi.fn(),
+  get: vi.fn(),
+  del: vi.fn(),
+  list: vi.fn(),
+}));
 
 let fake: FakeRedis;
 const WORKER_TOKEN = 'worker-token-0123456789';
+const BLOB_TOKEN = 'vercel_blob_rw_teststore123_secret';
 
 beforeEach(() => {
   vi.stubEnv('UPSTASH_REDIS_REST_URL', 'https://example.upstash.io');
@@ -16,11 +35,14 @@ beforeEach(() => {
   vi.stubEnv('SITE_URL', 'https://office.example');
   vi.stubEnv('SHORTS_WORKER_TOKEN', WORKER_TOKEN);
   vi.stubEnv('FILES_SIGNING_SECRET', 'shorts-test-signing-secret');
+  resetBlobStoreCache();
+  blobHead.mockReset();
   fake = installFakeRedis();
 });
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
+  resetBlobStoreCache();
 });
 
 interface MockRes {
@@ -241,6 +263,113 @@ describe('the worker surface', () => {
     expect(res.statusCode).toBe(413);
     expect(res.jsonBody.error).toBe('video_too_large');
   });
+
+  it('believes the store, not the worker, about what arrived', async () => {
+    vi.stubEnv('BLOB_READ_WRITE_TOKEN', BLOB_TOKEN);
+    const cookie = await signIn();
+    const created = await createJob(cookie);
+    const id = created.jsonBody.job.id;
+    blobHead.mockResolvedValue({ size: 3_200_000, pathname: `shorts/${id}/video.mp4` });
+
+    const res = await call('shorts.worker.complete', {
+      id,
+      // A worker that under-reports its size still gets the real one recorded.
+      video: { width: 1080, height: 1920, durationSec: 22, size: 10, hasAudio: true, posterUploaded: true },
+    }, undefined, { authorization: `Bearer ${WORKER_TOKEN}` });
+    expect(res.statusCode).toBe(200);
+    expect(res.jsonBody.job.video.size).toBe(3_200_000);
+    expect(res.jsonBody.job.video.posterKey).toContain('poster.jpg');
+  });
+
+  it('refuses to finish a job whose file is not in the store', async () => {
+    vi.stubEnv('BLOB_READ_WRITE_TOKEN', BLOB_TOKEN);
+    const cookie = await signIn();
+    const created = await createJob(cookie);
+    const id = created.jsonBody.job.id;
+    blobHead.mockRejectedValue(new Error('not found'));
+
+    const res = await call('shorts.worker.complete', {
+      id,
+      video: { width: 1080, height: 1920, durationSec: 22, size: 2_000_000, hasAudio: true },
+    }, undefined, { authorization: `Bearer ${WORKER_TOKEN}` });
+    expect(res.statusCode).toBe(404);
+    expect(res.jsonBody.error).toBe('upload_not_found');
+  });
+});
+
+describe('uploading straight to the store', () => {
+  interface FilesRes extends MockRes { }
+
+  function filesReq(body: unknown, query: Record<string, string>, headers: Record<string, string> = {}) {
+    return {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-forwarded-proto': 'https', ...headers },
+      body: JSON.stringify(body),
+      query,
+      socket: { remoteAddress: '127.0.0.1' },
+    } as never;
+  }
+
+  async function callFiles(body: unknown, headers: Record<string, string> = {}): Promise<FilesRes> {
+    const { default: handler } = await import('./files.js');
+    const res = mockRes();
+    await handler(filesReq(body, { op: 'shorts-upload' }, headers), res as never);
+    return res;
+  }
+
+  const tokenRequest = (id: string, kind: 'video' | 'poster') => ({
+    type: 'blob.generate-client-token',
+    payload: {
+      pathname: `shorts/${id}/${kind === 'poster' ? 'poster.jpg' : 'video.mp4'}`,
+      clientPayload: JSON.stringify({ id, kind }),
+      multipart: false,
+    },
+  });
+
+  it('is closed to anyone without the worker credential', async () => {
+    const cookie = await signIn();
+    const created = await createJob(cookie);
+    const id = created.jsonBody.job.id;
+    const anonymous = await callFiles(tokenRequest(id, 'video'));
+    expect(anonymous.statusCode).toBe(401);
+    expect(anonymous.jsonBody.error).toBe('worker_unauthorized');
+    const stranger = await callFiles(tokenRequest(id, 'video'), { authorization: 'Bearer wrong-token-000000000' });
+    expect(stranger.statusCode).toBe(401);
+  });
+
+  it('signs a token for this job’s own path (25 MB, one hour)', async () => {
+    vi.stubEnv('BLOB_READ_WRITE_TOKEN', BLOB_TOKEN);
+    const cookie = await signIn();
+    const created = await createJob(cookie);
+    const id = created.jsonBody.job.id;
+
+    const res = await callFiles(tokenRequest(id, 'video'), { authorization: `Bearer ${WORKER_TOKEN}` });
+    expect(res.statusCode).toBe(200);
+    expect(res.jsonBody.type).toBe('blob.generate-client-token');
+    expect(String(res.jsonBody.clientToken)).toMatch(/^vercel_blob_client_/);
+  });
+
+  it('will not sign a path that belongs to another job', async () => {
+    vi.stubEnv('BLOB_READ_WRITE_TOKEN', BLOB_TOKEN);
+    const cookie = await signIn();
+    const created = await createJob(cookie);
+    const id = created.jsonBody.job.id;
+    const body = tokenRequest(id, 'video');
+    body.payload.pathname = 'shorts/shp_someoneelse/video.mp4';
+
+    const res = await callFiles(body, { authorization: `Bearer ${WORKER_TOKEN}` });
+    expect(res.statusCode).toBe(400);
+    expect(res.jsonBody.error).toBe('bad_pathname');
+  });
+
+  it('says so when the deployment has no direct upload', async () => {
+    const cookie = await signIn();
+    const created = await createJob(cookie);
+    const id = created.jsonBody.job.id;
+    const res = await callFiles(tokenRequest(id, 'video'), { authorization: `Bearer ${WORKER_TOKEN}` });
+    expect(res.statusCode).toBe(501);
+    expect(res.jsonBody.error).toBe('direct_upload_unavailable');
+  });
 });
 
 describe('editing, approval and numbers', () => {
@@ -324,6 +453,84 @@ describe('editing, approval and numbers', () => {
     expect(removed.statusCode).toBe(200);
     const listed = await call('shorts.list', {}, cookie);
     expect(listed.jsonBody.jobs).toEqual([]);
+  });
+});
+
+describe('reading a Coupang link without being pointed somewhere else', () => {
+  const publicLookup = async () => ['13.124.10.10'];
+
+  it('knows which addresses are not on the public internet', () => {
+    for (const address of ['127.0.0.1', '10.1.2.3', '172.16.0.9', '172.31.255.1', '192.168.0.1', '169.254.169.254', '100.64.0.1', '198.18.0.1', '0.0.0.0', '::1', 'fe80::1', 'fd00::1', '::ffff:127.0.0.1']) {
+      expect(addressIsPrivate(address)).toBe(true);
+    }
+    for (const address of ['13.124.10.10', '8.8.8.8', '1.1.1.1', '2001:4860:4860::8888']) {
+      expect(addressIsPrivate(address)).toBe(false);
+    }
+  });
+
+  it('refuses a host outside the allowlist, and a name that resolves inward', async () => {
+    expect(await coupangHopRefusal(new URL('https://evil.example/p'), publicLookup)).toBe('offsite');
+    expect(await coupangHopRefusal(new URL('https://www.coupang.com/p'), publicLookup)).toBeNull();
+    expect(await coupangHopRefusal(new URL('https://www.coupang.com/p'), async () => ['10.0.0.5'])).toBe('private');
+    // A name that cannot be resolved is not confirmed public: fail closed.
+    expect(await coupangHopRefusal(new URL('https://www.coupang.com/p'), async () => [])).toBe('unsupported');
+  });
+
+  it('never requests the hop a redirect points at when it leaves Coupang', async () => {
+    const requested: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: unknown) => {
+      requested.push(String(input));
+      return new Response('', { status: 302, headers: { location: 'http://169.254.169.254/latest/meta-data/' } });
+    }));
+    const result = await previewCoupangProduct('https://link.coupang.com/a/abc123', publicLookup);
+    expect(result.ok).toBe(false);
+    expect(result.needsManual).toBe(true);
+    expect(requested).toEqual(['https://link.coupang.com/a/abc123']);
+  });
+
+  it('follows one Coupang redirect and reads the product', async () => {
+    const requested: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: unknown) => {
+      const url = String(input);
+      requested.push(url);
+      if (url === 'https://link.coupang.com/a/abc123') {
+        return new Response('', { status: 302, headers: { location: 'https://www.coupang.com/vp/products/7654321' } });
+      }
+      return new Response(
+        '<html><head><meta property="og:title" content="대형견 배변패드 100매">'
+        + '<meta property="og:image" content="https://image.coupangcdn.com/p.jpg"></head></html>',
+        { status: 200, headers: { 'content-type': 'text/html' } },
+      );
+    }));
+    const result = await previewCoupangProduct('https://link.coupang.com/a/abc123', publicLookup);
+    expect(result.ok).toBe(true);
+    expect(result.product?.name).toBe('대형견 배변패드 100매');
+    expect(requested).toHaveLength(2);
+    expect(requested[1]).toBe('https://www.coupang.com/vp/products/7654321');
+  });
+
+  it('refuses to keep chasing redirects', async () => {
+    let hops = 0;
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      hops += 1;
+      return new Response('', { status: 302, headers: { location: 'https://www.coupang.com/next' } });
+    }));
+    const result = await previewCoupangProduct('https://www.coupang.com/start', publicLookup);
+    expect(result.ok).toBe(false);
+    // The start plus two followed hops; the third redirect is not requested.
+    expect(hops).toBe(3);
+  });
+});
+
+describe('video links', () => {
+  it('expire in thirty minutes, not six hours', async () => {
+    const before = Date.now();
+    const token = await import('./_shorts.js').then(shorts => shorts.signShortsFileToken({ s: 'shp_abc', f: 'video' }));
+    expect(token).toBeTruthy();
+    const payload = verifyShortsFileToken(token);
+    expect(payload).toBeTruthy();
+    expect(payload!.e - before).toBeLessThanOrEqual(SHORTS_FILE_TOKEN_TTL_MS + 1_000);
+    expect(payload!.e - before).toBeGreaterThan(SHORTS_FILE_TOKEN_TTL_MS - 5_000);
   });
 });
 

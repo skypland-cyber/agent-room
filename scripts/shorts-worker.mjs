@@ -10,11 +10,17 @@
 //                   gradient card) with a slow push-in
 //   4. subtitles    an ASS file burned in, captions + the affiliate disclosure
 //   5. mix          narration placed on its line's offset + generated pad
-//   6. upload       POST /api/files  (multipart, x-shorts-worker: 1)
+//   6. upload       straight to Vercel Blob with a token from /api/files
+//                   (multipart through the function only when the store has
+//                   no direct upload: a function stops at 4.5 MB)
 //   7. complete     POST /api/office  { action: 'shorts.worker.complete', video }
 //
 // Everything it needs is free: FFmpeg (or the imageio-ffmpeg binary), Python
 // edge-tts for the voice, and the office's own storage for the MP4.
+//
+// The loop is cheap on purpose: an idle claim is one Redis list pop, and the
+// wait grows from 20 seconds to five minutes so a worker left running costs a
+// few hundred commands a day instead of a hundred thousand.
 //
 //   node scripts/shorts-worker.mjs --once
 //   node scripts/shorts-worker.mjs --job shp_abc123
@@ -45,6 +51,10 @@ const fail = (message) => console.error(`${C.red}✗${C.reset} ${message}`);
 
 const SPEC = { width: 1080, height: 1920, fps: 30 };
 const SPEC_MAX_SECONDS = 30;
+const IDLE_MIN_SECONDS = 20;
+const IDLE_MAX_SECONDS = 300;
+/** Above this the SDK splits the file; a 25 MB short goes in one request. */
+const MULTIPART_THRESHOLD_BYTES = 100 * 1024 * 1024;
 const DISCLOSURE_FALLBACK = '이 영상은 쿠팡파트너스 활동의 일환으로, 이에 따른 일정액의 수수료를 제공받습니다.';
 
 // ─── CLI ──────────────────────────────────────────────────────────────────
@@ -129,6 +139,8 @@ async function probe(file) {
 // ─── API client ───────────────────────────────────────────────────────────
 
 let cookie = process.env.SHORTS_SESSION_COOKIE ?? '';
+/** `blob` = straight to storage, `form` = multipart through the function. */
+let uploadMode = 'form';
 
 function authHeaders(extra = {}) {
   const headers = { 'content-type': 'application/json', ...extra };
@@ -337,11 +349,44 @@ const PALETTE = [
   ['0x111827', '0x4338ca'],
 ];
 
-async function downloadImage(url, out) {
+/**
+ * A picture URL the boss pasted must not turn this PC into a probe of its own
+ * network: only https, no address that is loopback/private/link-local, and no
+ * redirect — the destination is judged before anything is fetched.
+ */
+function remoteImageUrl(raw) {
+  let url;
+  try {
+    url = new URL(String(raw));
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'https:') return null;
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) return null;
+  if (host === '::1' || host.startsWith('fe80:') || /^f[cd][0-9a-f]{2}:/.test(host)) return null;
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) {
+    const [a, b] = host.split('.').map(Number);
+    if (a === 0 || a === 10 || a === 127 || a >= 224) return null;
+    if (a === 169 && b === 254) return null;
+    if (a === 172 && b >= 16 && b <= 31) return null;
+    if (a === 192 && b === 168) return null;
+    if (a === 100 && b >= 64 && b <= 127) return null;
+    if (a === 198 && (b === 18 || b === 19)) return null;
+  }
+  return url;
+}
+
+async function downloadImage(rawUrl, out) {
+  const url = remoteImageUrl(rawUrl);
+  if (!url) {
+    warn(`이미지 주소를 쓰지 않습니다(https + 공개 주소만): ${String(rawUrl).slice(0, 80)}`);
+    return null;
+  }
   try {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 15_000);
-    const response = await fetch(url, { signal: controller.signal });
+    const response = await fetch(url.toString(), { signal: controller.signal, redirect: 'manual' });
     clearTimeout(timeout);
     if (!response.ok) return null;
     const type = response.headers.get('content-type') ?? '';
@@ -568,7 +613,39 @@ export async function renderJob(job, options = {}) {
 
 // ─── upload ───────────────────────────────────────────────────────────────
 
-async function upload(kind, file, jobId) {
+function workerHeaders() {
+  const headers = { 'x-shorts-worker': '1' };
+  if (TOKEN) headers.authorization = `Bearer ${TOKEN}`;
+  if (cookie) headers.cookie = cookie;
+  return headers;
+}
+
+/**
+ * The 25 MB path: the API signs a token for this job's own path, and the bytes
+ * go from this PC straight to the object store. No function body carries them,
+ * so the 4.5 MB serverless request ceiling never applies.
+ */
+async function uploadDirect(kind, file, jobId) {
+  if (!API) throw new Error('업로드에는 SHORTS_API_URL이 필요합니다.');
+  const { upload } = await import('@vercel/blob/client');
+  const bytes = await readFile(file);
+  const type = kind === 'poster' ? 'image/jpeg' : 'video/mp4';
+  // Same layout as shortsStorageKey() in packages/shared/src/shorts.ts: the API
+  // only signs a token for this exact path, so a wrong one is refused.
+  const pathname = `shorts/${jobId}/${kind === 'poster' ? 'poster.jpg' : 'video.mp4'}`;
+  const result = await upload(pathname, new Blob([bytes], { type }), {
+    access: 'private',
+    contentType: type,
+    handleUploadUrl: `${API}/api/files?op=shorts-upload`,
+    clientPayload: JSON.stringify({ id: jobId, kind }),
+    headers: workerHeaders(),
+    multipart: bytes.length > MULTIPART_THRESHOLD_BYTES,
+  });
+  return { ok: true, kind, key: result.pathname, size: bytes.length, mime: type };
+}
+
+/** The fallback for a store without direct upload; capped by the function. */
+async function uploadForm(kind, file, jobId) {
   if (!API) throw new Error('업로드에는 SHORTS_API_URL이 필요합니다.');
   const bytes = await readFile(file);
   const type = kind === 'poster' ? 'image/jpeg' : 'video/mp4';
@@ -576,13 +653,23 @@ async function upload(kind, file, jobId) {
   form.append('shortsJob', jobId);
   form.append('kind', kind);
   form.append('file', new Blob([bytes], { type }), path.basename(file));
-  const headers = { 'x-shorts-worker': '1' };
-  if (TOKEN) headers.authorization = `Bearer ${TOKEN}`;
-  if (cookie) headers.cookie = cookie;
-  const response = await fetch(`${API}/api/files`, { method: 'POST', headers, body: form });
+  const response = await fetch(`${API}/api/files`, { method: 'POST', headers: workerHeaders(), body: form });
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(`업로드 실패(${kind}): ${payload.message ?? response.status}`);
   return payload;
+}
+
+async function upload(kind, file, jobId) {
+  if (uploadMode === 'blob') {
+    try {
+      const direct = await uploadDirect(kind, file, jobId);
+      ok(`직접 업로드 — ${direct.key} (${(direct.size / (1024 * 1024)).toFixed(2)}MB)`);
+      return direct;
+    } catch (error) {
+      warn(`직접 업로드 실패 — multipart로 다시 시도합니다: ${error.message}`);
+    }
+  }
+  return uploadForm(kind, file, jobId);
 }
 
 async function processJob(job) {
@@ -642,6 +729,7 @@ async function main() {
   await ensureSession();
 
   let rendered = 0;
+  let idleSeconds = IDLE_MIN_SECONDS;
   for (;;) {
     let claim;
     try {
@@ -655,12 +743,16 @@ async function main() {
       continue;
     }
     const job = claim.job;
+    if (job && claim.upload) uploadMode = claim.upload;
     if (!job) {
-      log(`대기 중인 작업이 없습니다. ${args.once ? '' : '20초 뒤 다시 확인합니다.'}`);
+      log(`대기 중인 작업이 없습니다. ${args.once ? '' : `${idleSeconds}초 뒤 다시 확인합니다.`}`);
       if (args.once) return;
-      await new Promise(resolve => setTimeout(resolve, 20_000));
+      await new Promise(resolve => setTimeout(resolve, idleSeconds * 1000));
+      // Back off while idle so an unattended worker is not a Redis bill.
+      idleSeconds = Math.min(IDLE_MAX_SECONDS, idleSeconds * 2);
       continue;
     }
+    idleSeconds = IDLE_MIN_SECONDS;
     try {
       await processJob(job);
       rendered += 1;

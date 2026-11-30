@@ -7,6 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   SHORTS_DISCLOSURE,
+  SHORTS_FILE_TOKEN_TTL_MS,
   SHORTS_SPEC,
   analyzeProduct,
   buildCaptions,
@@ -22,6 +23,7 @@ import {
   shortsMetrics,
   shortsProgress,
   shortsRolePlan,
+  shortsStorageKey,
   splitCaption,
   ShortsInputError,
 } from './shorts.js';
@@ -32,6 +34,19 @@ const product = () => normalizeShortsProduct({
   price: '19,900원',
   originalPrice: 29900,
   features: ['흡수력 좋은 6겹 구조', '미끄럼 방지 바닥', '대용량 100매 구성'],
+});
+
+describe('storage layout', () => {
+  it('keeps one job’s files under that job’s own prefix', () => {
+    // The worker builds the same pathname for the direct upload; the API signs a
+    // token for exactly this string and refuses anything else.
+    expect(shortsStorageKey('shp_abc123', 'video')).toBe('shorts/shp_abc123/video.mp4');
+    expect(shortsStorageKey('shp_abc123', 'poster')).toBe('shorts/shp_abc123/poster.jpg');
+  });
+
+  it('hands out video links that die in half an hour', () => {
+    expect(SHORTS_FILE_TOKEN_TTL_MS).toBe(30 * 60_000);
+  });
 });
 
 describe('product input', () => {

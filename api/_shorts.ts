@@ -16,9 +16,12 @@ import { Buffer } from 'node:buffer';
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import {
+  COUPANG_HOSTS,
   SHORTS_DAILY_LIMIT,
   SHORTS_DISCLOSURE,
+  SHORTS_FILE_TOKEN_TTL_MS,
   SHORTS_MAX_UPLOAD_BYTES,
+  SHORTS_POSTER_MAX_BYTES,
   buildCaptions,
   buildSnsCopy,
   createShortsJob,
@@ -28,6 +31,7 @@ import {
   runShortsQa,
   shortsProgress,
   shortsRolePlan,
+  shortsStorageKey,
   ShortsInputError,
   type ShortsJob,
   type ShortsQaCheck,
@@ -35,6 +39,7 @@ import {
   type ShortsStats,
   type ShortsSummary,
   type ShortsTeam,
+  type ShortsUploadMode,
 } from '@agent-room/shared';
 import type { UpstashClient } from '@agent-room/upstash-client';
 import {
@@ -45,10 +50,12 @@ import {
   listAgents,
   listShortsJobs,
   readShortsTeam,
+  releaseShortsClaim,
   saveShortsTeam,
   shortsTodayCount,
   updateShortsJob,
 } from '@agent-room/upstash-client';
+import { blobStoreFailed, createBlobStore } from './_blobStore.js';
 import { audit } from './_office.js';
 import { sessionFromRequest } from './_officeAuth.js';
 import { siteUrl } from './_siteUrl.js';
@@ -139,7 +146,7 @@ function fromB64url(value: string): Buffer {
 export function signShortsFileToken(payload: Omit<ShortsFileToken, 'e'> & { ttlMs?: number }): string | null {
   const secret = fileSecret();
   if (!secret) return null;
-  const body: ShortsFileToken = { s: payload.s, f: payload.f, e: Date.now() + (payload.ttlMs ?? 6 * 60 * 60_000) };
+  const body: ShortsFileToken = { s: payload.s, f: payload.f, e: Date.now() + (payload.ttlMs ?? SHORTS_FILE_TOKEN_TTL_MS) };
   const encoded = b64url(JSON.stringify(body));
   return `${encoded}.${b64url(createHmac('sha256', secret).update(encoded).digest())}`;
 }
@@ -163,9 +170,7 @@ export function verifyShortsFileToken(token: unknown): ShortsFileToken | null {
   }
 }
 
-export function shortsStorageKey(jobId: string, kind: 'video' | 'poster'): string {
-  return `shorts/${jobId}/${kind === 'video' ? 'video.mp4' : 'poster.jpg'}`;
-}
+export { shortsStorageKey };
 
 /** The URLs a page needs for one job; null when signing is not configured. */
 export function shortsFileUrls(job: ShortsJob): { videoUrl: string | null; downloadUrl: string | null; posterUrl: string | null } {
@@ -182,7 +187,7 @@ export function shortsFileUrls(job: ShortsJob): { videoUrl: string | null; downl
 }
 
 function summarize(job: ShortsJob): ShortsSummary {
-  const poster = job.video?.posterKey ? signShortsFileToken({ s: job.id, f: 'poster', ttlMs: 6 * 60 * 60_000 }) : null;
+  const poster = job.video?.posterKey ? signShortsFileToken({ s: job.id, f: 'poster', ttlMs: SHORTS_FILE_TOKEN_TTL_MS }) : null;
   return {
     id: job.id,
     createdAt: job.createdAt,
@@ -233,6 +238,110 @@ function decodeHtml(value: string): string {
 }
 
 /**
+ * How a redirect target is checked before it is requested.
+ *
+ * `redirect: 'follow'` hands the client the whole chain: by the time the final
+ * host is inspected, a request has already been made to wherever the link
+ * pointed. So the chain is walked by hand instead, and every hop has to pass
+ * the same test the original link passed — a Coupang host, no private address
+ * behind the name, http(s) only — BEFORE the socket opens.
+ */
+const COUPANG_MAX_REDIRECTS = 2;
+const COUPANG_READ_TIMEOUT_MS = 6000;
+
+/** Injected in tests; the default asks the system resolver. */
+export type HostLookup = (hostname: string) => Promise<string[]>;
+
+async function systemHostLookup(hostname: string): Promise<string[]> {
+  const { lookup } = await import('node:dns/promises');
+  const rows = await lookup(hostname, { all: true, verbatim: true });
+  return rows.map(row => row.address);
+}
+
+const PRIVATE_V4 = [
+  /^0\./, /^10\./, /^127\./, /^169\.254\./, /^172\.(1[6-9]|2\d|3[01])\./, /^192\.168\./,
+  // CGNAT (100.64/10) and the benchmarking block (198.18/15).
+  /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./, /^198\.(1[89])\./,
+];
+
+/**
+ * True for an address that is not on the public internet: loopback, private,
+ * link-local (cloud metadata lives at 169.254.169.254), CGNAT, IPv6 unique-local
+ * and link-local, and anything multicast or reserved.
+ */
+export function addressIsPrivate(address: string): boolean {
+  const value = address.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!value) return true;
+  if (value.startsWith('::ffff:')) return addressIsPrivate(value.slice('::ffff:'.length));
+  if (value === '::1' || value === '::') return true;
+  if (value.startsWith('fe80:') || value.startsWith('fec0:') || /^f[cd][0-9a-f]{2}:/.test(value)) return true;
+  if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(value)) return false;
+  if (PRIVATE_V4.some(pattern => pattern.test(value))) return true;
+  return Number(value.split('.')[0]) >= 224;
+}
+
+/**
+ * Why this hop may not be requested, or null when it may. `lookup` is only
+ * asked about a name — a literal address is judged as it is.
+ */
+export async function coupangHopRefusal(url: URL, lookup: HostLookup = systemHostLookup): Promise<'offsite' | 'private' | 'unsupported' | null> {
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return 'unsupported';
+  const host = url.hostname.toLowerCase();
+  // The host allowlist is what makes the DNS question small: no name outside
+  // Coupang's own hosts is ever resolved with the server's network position.
+  if (!COUPANG_HOSTS.has(host)) return 'offsite';
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(':')) return 'private';
+  const addresses = await lookup(host).catch(() => []);
+  // A name we cannot resolve is not confirmed to be public: fail closed.
+  if (addresses.length === 0) return 'unsupported';
+  return addresses.some(address => addressIsPrivate(address)) ? 'private' : null;
+}
+
+/**
+ * Fetch a Coupang page, one validated hop at a time. Returns the final response
+ * or the reason the chain was refused; the caller turns either into the manual
+ * form, which is the normal path anyway.
+ */
+export async function fetchCoupangPage(
+  start: URL,
+  lookup: HostLookup = systemHostLookup,
+): Promise<{ response: Response } | { refusal: 'offsite' | 'private' | 'unsupported' | 'timeout' }> {
+  const deadline = Date.now() + COUPANG_READ_TIMEOUT_MS;
+  let current = start;
+  for (let hop = 0; hop <= COUPANG_MAX_REDIRECTS; hop += 1) {
+    const refusal = await coupangHopRefusal(current, lookup);
+    if (refusal) return { refusal };
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return { refusal: 'timeout' };
+    let response: Response;
+    try {
+      response = await fetch(current.toString(), {
+        redirect: 'manual',
+        headers: {
+          'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36',
+          'accept-language': 'ko-KR,ko;q=0.9',
+        },
+        signal: AbortSignal.timeout(remaining),
+      });
+    } catch (error) {
+      const timedOut = error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
+      return { refusal: timedOut ? 'timeout' : 'unsupported' };
+    }
+    const location = response.headers.get('location');
+    if (response.status < 300 || response.status >= 400 || !location) return { response };
+    let next: URL;
+    try {
+      next = new URL(location, current);
+    } catch {
+      return { refusal: 'unsupported' };
+    }
+    // The 3xx body is never read: the next hop is judged before it is requested.
+    current = next;
+  }
+  return { refusal: 'unsupported' };
+}
+
+/**
  * Best-effort read of a product page.
  *
  * Coupang serves a bot wall to most non-browser clients, so a failure here is
@@ -240,26 +349,23 @@ function decodeHtml(value: string): string {
  * that asks for the four facts the script actually needs. Nothing is scraped
  * from a page that refused us, and no anti-bot measure is worked around.
  */
-export async function previewCoupangProduct(rawUrl: unknown): Promise<ShortsPreview> {
+export async function previewCoupangProduct(rawUrl: unknown, lookup: HostLookup = systemHostLookup): Promise<ShortsPreview> {
   const url = parseCoupangUrl(rawUrl);
   if (!url) return { ok: false, needsManual: true, reason: 'not_coupang', message: '쿠팡 상품 링크가 아닙니다. 상품명과 판매 포인트를 직접 입력해 주세요.' };
-  let response: Response;
-  try {
-    response = await fetch(url.toString(), {
-      redirect: 'follow',
-      headers: {
-        'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36',
-        'accept-language': 'ko-KR,ko;q=0.9',
-      },
-      signal: AbortSignal.timeout(6000),
-    });
-  } catch (error) {
-    const timedOut = error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
-    return {
-      ok: false, needsManual: true, reason: timedOut ? 'timeout' : 'unsupported',
-      message: timedOut ? '쿠팡 응답이 없습니다. 직접 입력해 주세요.' : '링크를 읽지 못했습니다. 직접 입력해 주세요.',
-    };
+  const read = await fetchCoupangPage(url, lookup);
+  if ('refusal' in read) {
+    if (read.refusal === 'timeout') {
+      return { ok: false, needsManual: true, reason: 'timeout', message: '쿠팡 응답이 없습니다. 직접 입력해 주세요.' };
+    }
+    if (read.refusal === 'offsite' || read.refusal === 'private') {
+      return {
+        ok: false, needsManual: true, reason: 'unsupported',
+        message: '쿠팡 밖으로 이동하는 링크입니다. 직접 입력해 주세요.',
+      };
+    }
+    return { ok: false, needsManual: true, reason: 'unsupported', message: '링크를 읽지 못했습니다. 직접 입력해 주세요.' };
   }
+  const response = read.response;
   if (response.status === 403 || response.status === 429) {
     return { ok: false, needsManual: true, reason: 'blocked', message: '쿠팡이 자동 수집을 막았습니다. 상품명과 판매 포인트를 직접 입력해 주세요.' };
   }
@@ -503,6 +609,97 @@ export async function handleShorts(ctx: ShortsHandlerContext, action: string, bo
   throw new ShortsApiError(`Unknown shorts action ${action}.`, 400, 'bad_request');
 }
 
+// ─── Direct upload ────────────────────────────────────────────────────────
+
+/**
+ * How this deployment's worker can hand over a 25 MB file.
+ *
+ * A serverless function stops the request at 4.5 MB, so the render never went
+ * through /api/files before: the worker sends its file straight to Vercel Blob
+ * with a token this API signs (one job, one path, 25 MB ceiling, an hour), and
+ * the bytes never touch a function. `form` stays for a deployment whose store
+ * has no direct upload; there the ceiling really is 4 MB (see docs).
+ */
+export function shortsUploadMode(): ShortsUploadMode {
+  const blob = createBlobStore();
+  return !blobStoreFailed(blob) && blob.store.backend === 'vercel-blob' ? 'blob' : 'form';
+}
+
+interface ShortsUploadTarget {
+  jobId: string;
+  kind: 'video' | 'poster';
+}
+
+function parseUploadTarget(clientPayload: unknown, pathname: string): ShortsUploadTarget {
+  let parsed: Record<string, unknown> = {};
+  try {
+    parsed = JSON.parse(String(clientPayload ?? '')) as Record<string, unknown>;
+  } catch {
+    parsed = {};
+  }
+  const jobId = str(parsed.id, 60);
+  const kind = parsed.kind === 'poster' ? 'poster' : 'video';
+  if (!jobId) throw new ShortsApiError('업로드 대상 작업 id가 없습니다.', 400, 'bad_request');
+  // The token can only authorise THIS job's own file path, so a worker token
+  // cannot be used to write anywhere else in the store.
+  if (pathname !== shortsStorageKey(jobId, kind)) {
+    throw new ShortsApiError('업로드 경로가 이 작업의 경로가 아닙니다.', 400, 'bad_pathname');
+  }
+  return { jobId, kind };
+}
+
+/**
+ * `POST /api/files?op=shorts-upload` — the Vercel Blob client-upload handshake.
+ *
+ * Only token generation is answered. The completion webhook would need a public
+ * callback and does not exist on a laptop, and nothing needs it: the worker
+ * reports the finished file through `shorts.worker.complete`, where the server
+ * checks the object in storage itself.
+ */
+export async function handleShortsUploadRequest(
+  store: UpstashClient,
+  body: Record<string, unknown>,
+  req: VercelRequest,
+  res: VercelResponse,
+): Promise<void> {
+  if (!shortsWorkerAllowed(req)) {
+    throw new ShortsApiError('워커 토큰 또는 관리자 세션이 필요합니다.', 401, 'worker_unauthorized');
+  }
+  const blob = createBlobStore();
+  if (blobStoreFailed(blob) || blob.store.backend !== 'vercel-blob') {
+    send(res, 501, {
+      error: 'direct_upload_unavailable',
+      message: '이 배포의 저장소는 직접 업로드를 제공하지 않습니다. 4MB 이하 파일만 multipart로 올릴 수 있습니다.',
+    });
+    return;
+  }
+  if (str(body.type, 60) !== 'blob.generate-client-token') {
+    throw new ShortsApiError('지원하지 않는 업로드 이벤트입니다.', 400, 'bad_request');
+  }
+  const payload = (body.payload ?? {}) as Record<string, unknown>;
+  const pathname = str(payload.pathname, 300);
+  const target = parseUploadTarget(payload.clientPayload, pathname);
+  const job = await getShortsJob(store, target.jobId);
+  if (!job) throw new ShortsApiError('그 제작 작업을 찾을 수 없습니다.', 404, 'job_not_found');
+  const { handleUpload } = await import('@vercel/blob/client');
+  const result = await handleUpload({
+    request: req as never,
+    body: body as never,
+    onBeforeGenerateToken: async (path) => {
+      if (path !== pathname) throw new ShortsApiError('업로드 경로가 요청과 다릅니다.', 400, 'bad_pathname');
+      const size = target.kind === 'poster' ? SHORTS_POSTER_MAX_BYTES : SHORTS_MAX_UPLOAD_BYTES;
+      return {
+        allowedContentTypes: target.kind === 'poster' ? ['image/jpeg'] : ['video/mp4'],
+        maximumSizeInBytes: size,
+        addRandomSuffix: false,
+        allowOverwrite: true,
+        validUntil: Date.now() + 60 * 60_000,
+      };
+    },
+  });
+  send(res, 200, result);
+}
+
 // ─── Worker surface ───────────────────────────────────────────────────────
 
 /**
@@ -524,9 +721,9 @@ export async function handleShortsWorker(
 
   if (action === 'shorts.worker.claim') {
     const job = await claimShortsJob(store, workerName, Date.now());
-    if (!job) { send(res, 200, { job: null }); return; }
+    if (!job) { send(res, 200, { job: null, upload: shortsUploadMode() }); return; }
     await audit(store, { name: workerName, kind: 'system' }, 'shorts.worker.claim', { target: job.id, detail: job.product.name });
-    send(res, 200, { job, disclosure: SHORTS_DISCLOSURE });
+    send(res, 200, { job, disclosure: SHORTS_DISCLOSURE, upload: shortsUploadMode() });
     return;
   }
 
@@ -548,7 +745,7 @@ export async function handleShortsWorker(
         roles,
       };
     });
-    send(res, 200, { job: next });
+    send(res, 200, { job: next, upload: shortsUploadMode() });
     return;
   }
 
@@ -558,8 +755,9 @@ export async function handleShortsWorker(
     const next = await updateShortsJob(store, current.id, job => {
       const roles = { ...job.roles };
       roles.video = { ...roles.video, state: 'error', note: reason.slice(0, 120), at: Date.now() };
-      return { ...job, status: 'failed', error: reason, updatedAt: Date.now(), roles };
+      return { ...job, status: 'failed', error: reason, worker: undefined, updatedAt: Date.now(), roles };
     });
+    await releaseShortsClaim(store, next.id);
     await audit(store, { name: workerName, kind: 'system' }, 'shorts.worker.fail', { target: next.id, detail: reason });
     send(res, 200, { job: next });
     return;
@@ -571,10 +769,26 @@ export async function handleShortsWorker(
     const width = Math.round(num(video.width));
     const height = Math.round(num(video.height));
     const durationSec = Number(num(video.durationSec).toFixed(2));
-    const size = Math.round(num(video.size));
-    if (!width || !height || !durationSec || !size) {
-      throw new ShortsApiError('영상 규격(width/height/durationSec/size)이 필요합니다.', 400, 'bad_video');
+    if (!width || !height || !durationSec) {
+      throw new ShortsApiError('영상 규격(width/height/durationSec)이 필요합니다.', 400, 'bad_video');
     }
+    // The store, not the worker, says what arrived: size and the poster's
+    // existence are read from the object it uploaded. Without storage
+    // configured (a local run) the worker's own numbers are all there is.
+    const videoKey = shortsStorageKey(current.id, 'video');
+    const posterKey = shortsStorageKey(current.id, 'poster');
+    let size = Math.round(num(video.size));
+    let posterStored = video.posterUploaded === true;
+    const blob = createBlobStore();
+    if (!blobStoreFailed(blob)) {
+      const stat = await blob.store.stat(videoKey);
+      if (!stat) {
+        throw new ShortsApiError('올린 영상이 저장소에 없습니다. 업로드를 마친 뒤 complete를 불러 주세요.', 404, 'upload_not_found');
+      }
+      size = stat.size;
+      if (posterStored) posterStored = Boolean(await blob.store.stat(posterKey));
+    }
+    if (!size) throw new ShortsApiError('영상 크기를 확인할 수 없습니다.', 400, 'bad_video');
     if (size > SHORTS_MAX_UPLOAD_BYTES) {
       throw new ShortsApiError('영상 파일이 너무 큽니다(25MB 이하). 비트레이트를 낮춰 다시 올려 주세요.', 413, 'video_too_large');
     }
@@ -585,7 +799,7 @@ export async function handleShortsWorker(
         updatedAt: Date.now(),
         error: undefined,
         video: {
-          key: shortsStorageKey(job.id, 'video'),
+          key: videoKey,
           name: str(video.name, 120) || `${job.id}.mp4`,
           mime: 'video/mp4',
           size,
@@ -594,7 +808,7 @@ export async function handleShortsWorker(
           durationSec,
           hasAudio: video.hasAudio === true,
           uploadedAt: Date.now(),
-          ...(video.posterUploaded === true ? { posterKey: shortsStorageKey(job.id, 'poster') } : {}),
+          ...(posterStored ? { posterKey } : {}),
         },
         roles: {
           ...job.roles,
@@ -604,6 +818,7 @@ export async function handleShortsWorker(
           // waits for the approval gate.
           sns: { ...job.roles.sns, state: 'done', note: job.roles.sns.note ?? '제목·설명·해시태그 준비' },
         },
+        worker: undefined,
       };
       const checked = recheckQa(withFile);
       return {
@@ -611,7 +826,8 @@ export async function handleShortsWorker(
         roles: { ...checked.roles, qa: { ...checked.roles.qa, state: checked.qa.verdict === 'fail' ? 'error' : 'done', note: `검수 ${checked.qa.verdict}`, at: Date.now() } },
       };
     });
-    await audit(store, { name: workerName, kind: 'system' }, 'shorts.worker.complete', { target: next.id, detail: `${width}×${height} ${durationSec}s` });
+    await releaseShortsClaim(store, next.id);
+    await audit(store, { name: workerName, kind: 'system' }, 'shorts.worker.complete', { target: next.id, detail: `${width}×${height} ${durationSec}s ${size}B` });
     send(res, 200, { job: next, ...shortsFileUrls(next) });
     return;
   }
