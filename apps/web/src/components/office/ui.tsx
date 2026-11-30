@@ -81,7 +81,7 @@ export function Select(props: React.SelectHTMLAttributes<HTMLSelectElement>) {
   return <select {...props} className={`${inputClass} ${props.className ?? ''}`} />;
 }
 
-export function Badge({ children, tone = 'neutral' }: { children: ReactNode; tone?: 'neutral' | 'good' | 'warn' | 'bad' | 'info' }) {
+export function Badge({ children, tone = 'neutral', title }: { children: ReactNode; tone?: 'neutral' | 'good' | 'warn' | 'bad' | 'info'; title?: string }) {
   const styles = {
     neutral: 'bg-surface-sunken text-ink-muted ring-border',
     good: 'bg-emerald-50 text-emerald-700 ring-emerald-200',
@@ -89,7 +89,7 @@ export function Badge({ children, tone = 'neutral' }: { children: ReactNode; ton
     bad: 'bg-rose-50 text-rose-700 ring-rose-200',
     info: 'bg-accent-tint text-accent-deep ring-accent-tint-border',
   }[tone];
-  return <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ring-1 ${styles}`}>{children}</span>;
+  return <span title={title} className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ring-1 ${styles}`}>{children}</span>;
 }
 
 export function Empty({ children }: { children: ReactNode }) {

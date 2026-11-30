@@ -333,6 +333,8 @@ export const en: Record<MessageKey, string> = {
   'staff.hint': 'Each entry is an agent you can assign work to. Paused staff keep their seat but receive nothing new.',
   'staff.empty': 'No AI staff yet. Add one on the right, then open a room and let it listen.',
   'staff.badge.approval': 'Approval needed',
+  'staff.badge.sessions': '{count} sessions',
+  'staff.badge.sessions.hint': '{count} sessions are polling on this one seat. Two windows on one seat do the same task twice — keep only one.',
   'staff.badge.disabled': 'Disabled',
   'staff.badge.external': 'External client',
   'staff.badge.delegated': 'Delegated by Mango',
@@ -541,6 +543,7 @@ export const en: Record<MessageKey, string> = {
   'warning.roomExpiring': 'Room {code} expires in {count} days. Move the work to a new room.',
   'warning.roomExpiringOne': 'Room {code} expires in a day. Move the work to a new room.',
   'warning.roomExpired': 'Room {code} has expired.',
+  'warning.duplicateSession': '{name} has {count} live sessions on one seat — close all but one, or the same task is done twice.',
   'warning.agentQuiet': 'No word from {name} for {minutes} minutes; {task} is held until it reconnects.',
   'warning.handoffDue': 'Room {code} expires in {count} days with {open} open tasks — hand the room over to keep them.',
 

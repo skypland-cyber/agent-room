@@ -172,6 +172,19 @@ export interface OfficeAgentPresence {
    */
   connectionMode?: OfficeConnectionMode;
   /**
+   * How many live client sessions this seat reported in its last stamp, when
+   * that is more than one.
+   *
+   * One seat is one worker. Two windows polling under the same name look
+   * identical on the floor and duplicate every task the seat takes — the same
+   * card claimed, executed, submitted and reviewed twice (observed on the
+   * Claude seat, 2026-11-30, T-12 written as two documents at once). The count
+   * is carried so the floor can say it instead of the waste being found in the
+   * bill. Absent when the seat is alone, and absent on stamps written before
+   * this field existed.
+   */
+  sessions?: number;
+  /**
    * How the link is behaving, next to the coarser `status` above.
    *
    * `status` answers "what is this seat doing"; this answers "is it still
@@ -238,6 +251,8 @@ export interface AgentActivity {
   heartbeatAt?: number;
   /** How the seat is being driven, carried by the heartbeat that keeps it alive. */
   connectionMode?: OfficeConnectionMode;
+  /** Live sessions the seat's last stamp listed (see OfficeAgentPresence.sessions). */
+  sessions?: number;
   /** Tasks this agent owns and is executing (in_progress / rejected). */
   active?: AgentTaskActivity[];
   /** Reviews waiting on this agent. */
@@ -281,7 +296,12 @@ export function agentPresence(agent: OfficeAgent, activity: AgentActivity, now: 
   });
   // Presence only names the connection mode of a seat that is actually here: an
   // offline desk keeps the offline look, and a paused one is paused, not driven.
-  const driven = activity.connectionMode ? { connectionMode: activity.connectionMode } : {};
+  // The session count follows the same rule: it is a fact about a live seat, and
+  // "two windows were open" is not something to keep saying about a dead one.
+  const driven = {
+    ...(activity.connectionMode ? { connectionMode: activity.connectionMode } : {}),
+    ...(activity.sessions !== undefined && activity.sessions > 1 ? { sessions: activity.sessions } : {}),
+  };
   if (!agent.enabled) {
     return { status: 'offline', label: 'Disabled', ...(heartbeatAgeMs !== undefined ? { heartbeatAgeMs } : {}), link };
   }

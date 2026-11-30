@@ -345,6 +345,8 @@ export const ko = {
   'staff.hint': '각 항목이 업무를 맡길 수 있는 직원입니다. 일시정지한 직원은 자리는 지키지만 새 업무는 받지 않습니다.',
   'staff.empty': '아직 AI 직원이 없습니다. 오른쪽에서 한 명 추가한 뒤 회의실을 열어 참여시키세요.',
   'staff.badge.approval': '승인 필요',
+  'staff.badge.sessions': '세션 {count}개',
+  'staff.badge.sessions.hint': '같은 좌석에 세션이 {count}개 붙어 있습니다. 둘 다 일하면 같은 업무를 두 번 하게 되니 하나만 남기세요.',
   'staff.badge.disabled': '사용 중지',
   'staff.badge.external': '외부 접속',
   'staff.badge.delegated': '망고 대행',
@@ -557,6 +559,7 @@ export const ko = {
   'warning.roomExpiring': '회의실 {code} 수명이 {count}일 남았습니다. 새 방으로 옮겨 주세요.',
   'warning.roomExpiringOne': '회의실 {code} 수명이 하루 남았습니다. 새 방으로 옮겨 주세요.',
   'warning.roomExpired': '회의실 {code} 수명이 지났습니다.',
+  'warning.duplicateSession': '{name} 좌석에 세션이 {count}개 붙어 있습니다. 하나만 남기지 않으면 같은 업무를 두 번 하게 됩니다.',
   'warning.agentQuiet': '{name} 연결이 {minutes}분째 없습니다. {task} 업무는 재연결까지 보류됩니다.',
   'warning.handoffDue': '회의실 {code} 수명이 {count}일 남았고 미완료 업무가 {open}건입니다. 승계하면 그대로 이어서 진행할 수 있습니다.',
 
