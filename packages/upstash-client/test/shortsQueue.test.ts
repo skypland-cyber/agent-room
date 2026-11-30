@@ -80,22 +80,26 @@ describe('the queue is one list', () => {
     expect((await claimShortsJob(store, 'pc'))?.id).toBe(newer.id);
   });
 
-  it('spends one command on an idle claim, not one per job in the history', async () => {
+  it('spends two commands on an idle claim whatever the history size', async () => {
+    // The old claim read the whole index, so a long history made an idle poll
+    // expensive. 0, 50 and 200 finished jobs must all cost the same two.
     const store = client();
-    for (let index = 0; index < 12; index += 1) {
-      const created = job();
-      await createShortsJobRecord(store, created);
-      await claimShortsJob(store, 'pc');
-      await releaseShortsClaim(store, created.id);
-      await updateShortsJob(store, created.id, current => ({ ...current, status: 'ready' }));
-    }
-    expect((await listShortsJobs(store)).length).toBe(12);
+    for (const total of [0, 50, 200]) {
+      fake.store.clear();
+      for (let index = 0; index < total; index += 1) {
+        const created = job();
+        await createShortsJobRecord(store, created);
+        await claimShortsJob(store, 'seed');
+        await releaseShortsClaim(store, created.id);
+        await updateShortsJob(store, created.id, current => ({ ...current, status: 'ready' }));
+      }
+      if (total > 0) expect((await listShortsJobs(store)).length).toBe(total);
 
-    const idle = await commands(() => claimShortsJob(store, 'pc'));
-    expect(idle.result).toBeNull();
-    // RPOP (empty) + LRANGE of the in-flight list: nothing per historical job.
-    expect(idle.count).toBeLessThanOrEqual(2);
-    expect(idle.names).toEqual(['RPOP', 'LRANGE']);
+      const idle = await commands(() => claimShortsJob(store, 'pc'));
+      expect(idle.result).toBeNull();
+      // RPOP (empty) + LRANGE of the in-flight list: nothing per historical job.
+      expect(idle.names).toEqual(['RPOP', 'LRANGE']);
+    }
   });
 
   it('costs a handful of commands to claim a real job', async () => {
