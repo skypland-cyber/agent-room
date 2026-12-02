@@ -283,11 +283,20 @@ export function billedWeight(rate: ForwarderRate, weightKg: number): number {
   return Math.ceil(weightKg / rate.stepKg - 1e-9) * rate.stepKg;
 }
 
-/** Price ending in the chosen rounding, e.g. 42,727 → 42,900 with 900. */
+/**
+ * The smallest price that is at or above `price` and ends in `ending`.
+ *
+ * The earlier version rounded up to the next thousand and then subtracted
+ * (1,000 − ending), which could land *below* the price it was given
+ * (42,950 → 42,900). A recommended price under the target price silently eats
+ * the margin it was computed for, so the ceiling is applied to the price after
+ * the ending is taken off: 42,727 → 42,900, 42,950 → 43,900.
+ */
 export function roundToEnding(price: number, ending: number): number {
   if (!Number.isFinite(price)) return Number.POSITIVE_INFINITY;
   const step = 1_000;
-  return Math.ceil(price / step) * step - (step - ending);
+  const offset = price - ending;
+  return Math.ceil(offset / step - 1e-9) * step + ending;
 }
 
 export function computeMargin(inputs: AgencyInputs): AgencyResult {
@@ -359,7 +368,10 @@ export function computeMargin(inputs: AgencyInputs): AgencyResult {
   const warnings: MarginWarning[] = [];
   if (margin < 0) warnings.push('negative');
   else if (marginPct < 15) warnings.push('marginBelow15');
-  if (inputs.productPrice * qty > 80) warnings.push('priceAbove80');
+  // $80 is a duty headroom warning, so it is read on the same value the customs
+  // office looks at (the US$ goods value), not on the typed number: ¥100 is
+  // about $14 and must not trip a "over $80" warning.
+  if (dutiableUsd > 80) warnings.push('priceAbove80');
   if (!dutyFree) warnings.push('dutyApplied');
   if (inputs.refundPct < 2) warnings.push('lowRefund');
   if (freightUnconfirmed && !Number.isFinite(inputs.intlShipOverride ?? Number.NaN)) warnings.push('unconfirmedFreight');

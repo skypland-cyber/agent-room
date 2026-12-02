@@ -87,4 +87,35 @@ describe('pasted order sheet', () => {
     expect(line?.recipientName).toBe('김철수');
     expect(line?.orderNo).toBe('');
   });
+
+  it('keeps a comma inside a quoted address in its own column', () => {
+    // A plain split(',') moved every later value one column to the left here.
+    const text = [
+      '주문번호,수취인명,우편번호,주소,상세주소,연락처,개인통관고유부호,영문상품명,수량,단가(USD),중량(kg)',
+      '2026-1202-0003,김철수,06236,"서울시 강남구 테헤란로 1, 101동",1203호,010-2222-3333,P987654321098,Shower Filter Set,1,11.86,0.8',
+    ].join('\n');
+    const [line] = parseOrderSheet(text);
+    expect(line?.address1).toBe('서울시 강남구 테헤란로 1, 101동');
+    expect(line?.address2).toBe('1203호');
+    expect(line?.customsId).toBe('P987654321098');
+    expect(line?.weightKg).toBeCloseTo(0.8);
+    expect(validateOrder(line as AgencyOrderLine)).toHaveLength(0);
+  });
+
+  it('reads escaped quotes and a quoted header cell', () => {
+    const text = [
+      '"수취인명","주소","배송메모"',
+      '"김철수","서울시 중구 세종대로 110","문 앞, ""경비실"" 불가"',
+    ].join('\n');
+    const [line] = parseOrderSheet(text);
+    expect(line?.recipientName).toBe('김철수');
+    expect(line?.address1).toBe('서울시 중구 세종대로 110');
+    expect(line?.memo).toBe('문 앞, "경비실" 불가');
+  });
+
+  it('flags a "+" in the detailed address, not only the base address', () => {
+    const issues = validateOrder({ ...order, address2: '101동+1203호' });
+    expect(issues.map(issue => issue.field)).toEqual(['address2']);
+    expect(validateOrder({ ...order, address2: '101동 1203호' })).toHaveLength(0);
+  });
 });

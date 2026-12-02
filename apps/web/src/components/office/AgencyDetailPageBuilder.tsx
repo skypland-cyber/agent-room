@@ -8,6 +8,7 @@
 import { useMemo, useState } from 'react';
 import {
   DEFAULT_FAQ,
+  DEFAULT_SHIP_FROM_COUNTRY,
   buildDetailBlocks,
   buildDetailHtml,
   checkForbiddenWords,
@@ -31,6 +32,7 @@ const emptyInput: DetailCopyInput = {
   price: 0,
   custShipFee: 0,
   deliveryDays: '7~14일',
+  shipFromCountry: '중국',
   dutyNote: '',
   returnPolicy: '',
   company: emptyCompany,
@@ -54,6 +56,7 @@ const showerPilot: DetailCopyInput = {
   price: 45_900,
   custShipFee: 0,
   deliveryDays: '7~14일 (통관 지연 시 2~3일 추가)',
+  shipFromCountry: '중국',
   dutyNote: '',
   returnPolicy: '',
   company: emptyCompany,
@@ -142,6 +145,9 @@ export function AgencyDetailPageBuilder() {
             </Field>
             <Field label={t('detail.shipFee')}>
               <Input inputMode="numeric" value={String(input.custShipFee)} onChange={event => set('custShipFee', number(event.target.value))} />
+            </Field>
+            <Field label={t('detail.shipFrom')} hint={t('detail.shipFromHint')}>
+              <Input value={input.shipFromCountry ?? ''} placeholder={DEFAULT_SHIP_FROM_COUNTRY} onChange={event => set('shipFromCountry', event.target.value)} />
             </Field>
           </div>
           <Field label={t('detail.promise')}>
