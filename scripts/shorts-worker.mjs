@@ -140,7 +140,7 @@ async function probe(file) {
 
 let cookie = process.env.SHORTS_SESSION_COOKIE ?? '';
 /** `blob` = straight to storage, `form` = multipart through the function. */
-let uploadMode = 'form';
+let uploadMode = 'blob';
 
 function authHeaders(extra = {}) {
   const headers = { 'content-type': 'application/json', ...extra };
@@ -734,7 +734,7 @@ async function main() {
     let claim;
     try {
       claim = args.job
-        ? await api('shorts.worker.progress', { id: args.job, worker: WORKER_NAME, role: 'video', state: 'running', note: '지정 작업 렌더링' }).then(payload => ({ job: payload.job }))
+        ? await api('shorts.worker.progress', { id: args.job, worker: WORKER_NAME, role: 'video', state: 'running', note: '지정 작업 렌더링' }).then(payload => ({ job: payload.job, upload: payload.upload }))
         : await api('shorts.worker.claim', { worker: WORKER_NAME });
     } catch (error) {
       fail(error.message);
