@@ -1,12 +1,15 @@
 // 3D 디오라마 — the office as the painting it was drawn as.
 //
 // The floor is a single isometric artwork (`public/office-diorama-bg.png`): a
-// glass meeting wing, the boss's platform, five desks and a lounge. Each staff
-// member is a name tag pinned onto the desk the artwork already gives them, with
-// the critter of that seat, the state the server reported and — when the seat
-// has one — the connection badge that says whether an outside client or 망고 is
-// driving it. Nothing is animated: this view is the "is everyone all right?"
-// picture, and the walking lives in the observation floor.
+// night office with a floor-to-ceiling window on the Han River, the CEO room and
+// the boss's study along the back, four team zones on their rugs and a lounge.
+// Each staff member is a name tag pinned onto the desk the artwork already gives
+// them, with the critter of that seat, the state the server reported and — when
+// the seat has one — the connection badge that says whether an outside client or
+// 망고 is driving it. The rooms and rugs are named with glass labels laid out by
+// `dioramaZones`; bubbles keep clear of them. Nothing is animated: this view is
+// the "is everyone all right?" picture, and the walking lives in the observation
+// floor.
 //
 // The stage keeps the artwork's 3:2 and every tag is placed in percent of it, so
 // a 390px phone and a 1280px desk show the same room, just larger. Tags are sized
@@ -25,6 +28,7 @@ import { presenceLabel } from '../../../i18n/labels.js';
 import { ConnectionBadge } from '../ConnectionBadge.js';
 import { DioramaCritter } from './DioramaCritter.js';
 import { placeAgents } from './dioramaSeats.js';
+import { DIORAMA_ZONES, zoneLabelBox } from './dioramaZones.js';
 import { layoutDioramaBubbles, settleTags, type BubblePlacement, type SpeechCandidate, type StageBox } from './dioramaBubbles.js';
 
 const TONE = {
@@ -126,6 +130,13 @@ export function OfficeDiorama({ agents, generatedAt, speech = [], meeting = null
   const compact = size.width < 640;
   const bubbleSize = compact ? { width: 96, height: 22 } : { width: 150, height: 28 };
   const tagSize = compact ? { width: 68, height: 48 } : { width: 80, height: 62 };
+  // The room and team names are drawn from `sm` up: at 356 px the artwork is only
+  // 237 px tall, where six more pills would trade reading the room for reading the
+  // floor. On a phone the tags alone name who is where.
+  const zones = DIORAMA_ZONES.map(zone => {
+    const text = t(zone.labelKey);
+    return { ...zone, text, box: zoneLabelBox(zone, text, size, compact) };
+  });
 
   // The tags are DOM, so their real boxes are measured rather than guessed: a tag
   // with a connection badge is a third taller than one without, and a bubble laid
@@ -164,8 +175,10 @@ export function OfficeDiorama({ agents, generatedAt, speech = [], meeting = null
     tagBoxes[row.id] = { ...row.box, top: row.box.top + (tagShift[row.id] ?? 0) };
   }
 
-  const meetingBox: StageBox | null = meeting
-    ? { left: size.width * 0.17 - 62, top: size.height * 0.22 - 13, width: 124, height: 26 }
+  // The meeting badge sits over the CEO room's back wall, just above the dashed
+  // ring that marks where the staff are sitting down together.
+  const meetingBox: StageBox | null = meeting && !compact
+    ? { left: size.width * 0.175 - 62, top: size.height * 0.095 - 13, width: 124, height: 26 }
     : null;
   const anchors = speech
     .map(row => {
@@ -179,7 +192,9 @@ export function OfficeDiorama({ agents, generatedAt, speech = [], meeting = null
     bubble: bubbleSize,
     tag: tagSize,
     tagBoxes,
-    ...(meetingBox ? { obstacles: [meetingBox] } : {}),
+    // A spoken line never lands on a zone name — the label is part of the floor
+    // now, and a bubble on top of it would read as a caption for the room.
+    obstacles: [...(compact ? [] : zones.map(zone => zone.box)), ...(meetingBox ? [meetingBox] : [])],
     // A desk has room for four lines at once; a phone shows the newest two and
     // gives everyone else the 💬 chip on their tag instead of a second box.
     max: compact ? 2 : 4,
@@ -205,8 +220,23 @@ export function OfficeDiorama({ agents, generatedAt, speech = [], meeting = null
             />
           </picture>
 
-          {/* Warm the corners so white tags read on the pale floor. */}
-          <div aria-hidden="true" className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/25 via-transparent to-black/10" />
+          {/* Warm the corners so white tags read on the pale floor, and let the
+              night sky keep its own light. */}
+          <div aria-hidden="true" className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/20 via-transparent to-black/5" />
+
+          {/* What each room and rug is called. The artwork carries no text of its
+              own, so these are the only words in the picture and they stay
+              translated, crisp and out of the tags' way. */}
+          {zones.map(zone => (
+            <span
+              key={zone.id}
+              data-zone={zone.id}
+              className="pointer-events-none absolute z-[1] hidden -translate-x-1/2 -translate-y-1/2 items-center whitespace-nowrap rounded-full border border-white/15 bg-ink/45 px-2 py-[3px] text-[10px] font-semibold leading-none tracking-[0.02em] text-white/95 shadow-sm backdrop-blur-sm sm:flex"
+              style={{ left: `${zone.x}%`, top: `${zone.y}%` }}
+            >
+              {zone.text}
+            </span>
+          ))}
 
           {placed.map(({ agent: item, seat }) => {
             const tone = toneOf(item);
@@ -270,7 +300,7 @@ export function OfficeDiorama({ agents, generatedAt, speech = [], meeting = null
                     {chipIds.has(item.id) ? (
                       <span
                         aria-label={t('diorama.chipAria', { name: item.name })}
-                        className="absolute -right-1.5 -top-1.5 grid h-3.5 w-3.5 place-items-center rounded-full bg-emerald-500 text-[8px] leading-none text-white ring-2 ring-white"
+                        className="absolute -right-2.5 -top-2.5 grid h-3 w-3 place-items-center rounded-full bg-emerald-500 text-[8px] leading-none text-white ring-2 ring-white"
                       >
                         <span aria-hidden="true">💬</span>
                       </span>
@@ -289,21 +319,22 @@ export function OfficeDiorama({ agents, generatedAt, speech = [], meeting = null
             <span className="whitespace-nowrap">{summary}</span>
           </p>
 
-          {/* The meeting itself: the glass room on the left is where the staff
-              sit down together, so that is where the room's state is drawn — a
-              dashed ring around the table and the words over it. */}
+          {/* The meeting itself: the glass CEO room at the back left is where the
+              staff sit down together, so that is where the room's state is drawn
+              — a dashed ring around the sofa and the desks, and the words over
+              the room's wall. */}
           {meeting ? (
             <>
               <span
                 aria-hidden="true"
-                className="pointer-events-none absolute rounded-[42%] border-2 border-dashed border-emerald-300/80 shadow-[0_0_24px_rgba(16,185,129,0.25)]"
-                style={{ left: '5%', top: '31%', width: '26%', height: '22%' }}
+                className="pointer-events-none absolute rounded-[46%] border-2 border-dashed border-emerald-300/80 shadow-[0_0_24px_rgba(16,185,129,0.25)]"
+                style={{ left: '6.5%', top: '14.5%', width: '21%', height: '18.5%' }}
               />
               <span
                 role="note"
                 data-meeting-badge="true"
-                className="pointer-events-none absolute z-10 flex -translate-x-1/2 -translate-y-1/2 items-center gap-1 whitespace-nowrap rounded-full bg-emerald-600/95 px-2 py-[3px] text-[9px] font-semibold leading-none text-white shadow-md sm:text-[10px]"
-                style={{ left: '17%', top: '22%' }}
+                className="pointer-events-none absolute z-10 hidden -translate-x-1/2 -translate-y-1/2 items-center gap-1 whitespace-nowrap rounded-full bg-emerald-600/95 px-2 py-[3px] text-[10px] font-semibold leading-none text-white shadow-md sm:flex"
+                style={{ left: '17.5%', top: '9.5%' }}
               >
                 <span aria-hidden="true" className="relative flex h-1.5 w-1.5">
                   <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-white/80" />
@@ -376,6 +407,16 @@ export function OfficeDiorama({ agents, generatedAt, speech = [], meeting = null
       {/* The tags carry the seat colour and the state ring; on a phone the only
           thing they cannot fit is the words for the connection dots, so the two
           colours are named once underneath the artwork. */}
+      {/* A phone has no corner of the floor left for the meeting badge: the
+          dashed ring still marks the room, and the words go under the artwork
+          instead of on the status pill in the corner. */}
+      {meeting ? (
+        <p data-meeting-line="true" className="mt-1.5 flex items-center justify-center gap-1 text-[10px] font-semibold text-emerald-700 sm:hidden">
+          <span aria-hidden="true" className="inline-block h-1.5 w-1.5 rounded-full bg-emerald-500" />
+          <span aria-hidden="true">💬</span>
+          {meeting.label}
+        </p>
+      ) : null}
       {agents.some(row => row.presence.connectionMode) ? (
         <div className="mt-1.5 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[10px] text-ink-soft sm:hidden">
           <span className="inline-flex items-center gap-1">
