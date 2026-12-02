@@ -109,12 +109,30 @@ export interface FurnitureDef {
   solid: boolean;
   /** Wall-mounted pieces are painted on the wall face instead of the floor. */
   mounted?: boolean;
+  /** Rug colour, so a room's floor can be told apart at a glance. */
+  tint?: 'olive' | 'sand' | 'slate';
 }
 
 /** Fixed furniture. Agent desks are added by the renderer from the roster. */
+
+// Desk columns and rows of the dev lab, shared by the desks and the rugs under them.
+const DESK_COLUMNS = [3, 10, 17, 24];
+const DESK_ROWS = [29, 33, 37];
+
+/** One rug under each desk pod, the way the diorama groups its desks. */
+function deskPodRugs(): FurnitureDef[] {
+  return DESK_ROWS.flatMap((rowY, rowIndex) => DESK_COLUMNS.map((colX, colIndex) => ({
+    id: `dev-rug-${rowIndex + 1}-${colIndex + 1}`,
+    kind: 'rug' as const,
+    rect: { x: colX - 1, y: rowY - 1, w: 6, h: 3 },
+    solid: false,
+    tint: 'olive' as const,
+  })));
+}
+
 export const FURNITURE: FurnitureDef[] = [
   // ── CEO office ─────────────────────────────────────────────────────────
-  { id: 'ceo-rug', kind: 'rug', rect: { x: 6, y: 8, w: 14, h: 7 }, solid: false },
+  { id: 'ceo-rug', kind: 'rug', rect: { x: 8, y: 7, w: 9, h: 5 }, solid: false, tint: 'sand' },
   { id: 'ceo-desk', kind: 'bossDesk', rect: { x: 9, y: 5, w: 10, h: 2 }, solid: true },
   { id: 'ceo-chair', kind: 'chair', rect: { x: 13, y: 4, w: 1, h: 1 }, solid: false },
   { id: 'ceo-shelf', kind: 'bookshelf', rect: { x: 2, y: 3, w: 2, h: 5 }, solid: true },
@@ -125,6 +143,7 @@ export const FURNITURE: FurnitureDef[] = [
   { id: 'ceo-lamp', kind: 'lamp', rect: { x: 7, y: 5, w: 1, h: 1 }, solid: true },
 
   // ── Meeting room ───────────────────────────────────────────────────────
+  { id: 'meet-rug', kind: 'rug', rect: { x: 44, y: 5, w: 15, h: 7 }, solid: false, tint: 'olive' },
   { id: 'meet-table', kind: 'meetingTable', rect: { x: 45, y: 6, w: 13, h: 5 }, solid: true },
   { id: 'meet-screen', kind: 'screen', rect: { x: 45, y: 2, w: 13, h: 1 }, solid: false, mounted: true },
   { id: 'meet-board', kind: 'whiteboard', rect: { x: 41, y: 5, w: 1, h: 5 }, solid: false, mounted: true },
@@ -134,6 +153,7 @@ export const FURNITURE: FurnitureDef[] = [
   { id: 'meet-cabinet', kind: 'bookshelf', rect: { x: 59, y: 5, w: 2, h: 3 }, solid: true },
 
   // ── Dev lab ────────────────────────────────────────────────────────────
+  ...deskPodRugs(),
   { id: 'dev-board', kind: 'whiteboard', rect: { x: 3, y: 27, w: 7, h: 1 }, solid: false, mounted: true },
   { id: 'dev-rack-a', kind: 'serverRack', rect: { x: 27, y: 27, w: 2, h: 3 }, solid: true },
   { id: 'dev-plant-a', kind: 'bigPlant', rect: { x: 2, y: 39, w: 1, h: 1 }, solid: true },
@@ -142,6 +162,7 @@ export const FURNITURE: FurnitureDef[] = [
   { id: 'dev-cooler', kind: 'waterCooler', rect: { x: 2, y: 30, w: 1, h: 1 }, solid: true },
 
   // ── Archive & vault ────────────────────────────────────────────────────
+  { id: 'arc-rug', kind: 'rug', rect: { x: 50, y: 27, w: 9, h: 5 }, solid: false, tint: 'sand' },
   { id: 'arc-shelf-a', kind: 'archiveShelf', rect: { x: 42, y: 28, w: 6, h: 1 }, solid: true },
   { id: 'arc-shelf-b', kind: 'archiveShelf', rect: { x: 42, y: 31, w: 6, h: 1 }, solid: true },
   { id: 'arc-shelf-c', kind: 'archiveShelf', rect: { x: 42, y: 34, w: 6, h: 1 }, solid: true },
@@ -151,7 +172,7 @@ export const FURNITURE: FurnitureDef[] = [
   { id: 'arc-lamp', kind: 'lamp', rect: { x: 51, y: 29, w: 1, h: 1 }, solid: true },
 
   // ── Lobby (the open space between the rooms) ───────────────────────────
-  { id: 'lobby-rug', kind: 'rug', rect: { x: 25, y: 2, w: 10, h: 10 }, solid: false },
+  { id: 'lobby-rug', kind: 'rug', rect: { x: 25, y: 3, w: 9, h: 8 }, solid: false, tint: 'sand' },
   { id: 'lobby-sofa-a', kind: 'sofa', rect: { x: 26, y: 3, w: 6, h: 2 }, solid: true },
   { id: 'lobby-sofa-b', kind: 'sofa', rect: { x: 26, y: 9, w: 6, h: 2 }, solid: true },
   { id: 'lobby-table', kind: 'coffeeTable', rect: { x: 27, y: 6, w: 4, h: 1 }, solid: true },
@@ -266,8 +287,6 @@ export interface DeskSlot {
 
 export const DESK_W = 5;
 export const DESK_H = 2;
-const DESK_COLUMNS = [3, 10, 17, 24];
-const DESK_ROWS = [29, 33, 37];
 
 /** Where the boss (you) starts: on the corridor in front of the CEO office. */
 export const SPAWN = { x: 11 * TILE + 8, y: 20 * TILE + 10 };

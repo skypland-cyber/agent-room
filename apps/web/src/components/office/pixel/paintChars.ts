@@ -155,6 +155,16 @@ export function drawDesk(ctx: CanvasRenderingContext2D, slot: DeskSlot, name: st
   const w = DESK_W * TILE;
   const h = DESK_H * TILE;
 
+  // The light a desk makes: a cool halo off the monitor and a warm one off the
+  // lamp. Painted under the desk so it spills onto the floor around it.
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  box(ctx, x + 1, y + 1, 40, 28, 'rgba(138,190,240,0.07)');
+  box(ctx, x + 4, y + 4, 34, 22, 'rgba(150,200,248,0.07)');
+  box(ctx, x + 56, y + 8, 28, 24, 'rgba(255,196,120,0.09)');
+  box(ctx, x + 61, y + 12, 19, 16, 'rgba(255,208,140,0.09)');
+  ctx.restore();
+
   // Shadow under the desk.
   box(ctx, x + 2, y + h - 2, w - 4, 3, 'rgba(10,14,22,0.22)');
   // Legs.
@@ -182,6 +192,11 @@ export function drawDesk(ctx: CanvasRenderingContext2D, slot: DeskSlot, name: st
   box(ctx, x + 43, y + 13, 8, 1, '#b9b0a0');
   box(ctx, x + 62, y + 26, 6, 5, palette.shirt);
   box(ctx, x + 63, y + 25, 4, 1, '#f4ede0');
+  // Desk lamp: a brass stand and a warm shade, the reason the desk reads as lit.
+  box(ctx, x + 68, y + 24, 6, 2, '#4a3624');
+  box(ctx, x + 70, y + 18, 2, 6, '#6b5138');
+  box(ctx, x + 67, y + 15, 8, 4, '#e8c477');
+  box(ctx, x + 68, y + 16, 6, 2, '#ffe9b0');
   // Nameplate.
   box(ctx, x + 56, y + 5, 22, 9, '#2b3442');
   box(ctx, x + 57, y + 6, 20, 7, '#3d4a5c');
