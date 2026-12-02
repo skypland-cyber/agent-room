@@ -77,6 +77,12 @@ export const ko = {
   'diorama.chipAria': '{name}도 방금 말했습니다',
   'diorama.chatOpen': '팀 채팅 열기',
   'diorama.chatClose': '팀 채팅 접기',
+  'diorama.zone.ceo': '대표실',
+  'diorama.zone.boss': '총괄실',
+  'diorama.zone.research': '기획·리서치',
+  'diorama.zone.content': '콘텐츠·쇼츠',
+  'diorama.zone.dev': '개발·자동화',
+  'diorama.zone.ops': '운영·DB',
 
   // ── team chat (팀 채팅방) ────────────────────────────────────────────────
   'chat.title': '팀 채팅방',

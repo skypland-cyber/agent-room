@@ -1,14 +1,16 @@
 // Where each face sits in the office artwork.
 //
 // The 3D diorama is a single drawn scene (`public/office-diorama-bg.png`): a
-// glass meeting wing, a boss's desk on a raised platform, five desks around the
-// floor and a lounge in the corner. The scene cannot be re-arranged by the
-// server, so the names have to find the seats that are already drawn there.
+// night office with a floor-to-ceiling window onto the Han River, a glass CEO
+// room and the boss's study along the back, four team zones on their own rugs,
+// and a lounge in the corner. The scene cannot be re-arranged by the server, so
+// the names have to find the seats that are already drawn there.
 //
-// The seats below are the desk fronts of those six critters plus the lounge, in
-// percent of the image, and the palette is the colour of the critter drawn at
-// that seat — a name tag is always the same animal the artwork shows underneath,
-// whoever the office happens to staff there.
+// The seats below are the desk fronts of the critters in that artwork (the
+// critter's face stays above the tag), plus the lounge, in percent of the image,
+// and the palette is the colour of the critter drawn at that seat — a name tag is
+// always the same animal the artwork shows underneath, whoever the office happens
+// to staff there.
 import type { OfficeAgentView } from '@agent-room/shared';
 
 export type DioramaPalette = 'leaf' | 'honey' | 'rose' | 'sky' | 'violet' | 'cream' | 'mint' | 'sand';
@@ -24,19 +26,22 @@ export interface DioramaSeat {
 }
 
 /**
- * The seven drawn places, boss first. `match` is a preference only: a seat that
+ * The eight drawn places, boss first. `match` is a preference only: a seat that
  * nobody claims is still used, so a differently-staffed office fills the floor
  * from left to right rather than leaving half the room empty.
  */
 export const DIORAMA_SEATS: DioramaSeat[] = [
-  { id: 'boss', x: 59.5, y: 33, palette: 'leaf', match: /망고|mango|orchestrat|총괄|오케스트/ },
-  { id: 'honey', x: 43, y: 54, palette: 'honey', match: /chatgpt|openai|gpt|챗지피티/ },
-  { id: 'rose', x: 25.5, y: 65, palette: 'rose', match: /claude|anthropic|클로드/ },
-  { id: 'sky', x: 48.5, y: 79, palette: 'sky', match: /codex|코덱스/ },
-  { id: 'cream', x: 61, y: 59, palette: 'cream', match: /aside|어사이드/ },
-  { id: 'violet', x: 76.5, y: 54, palette: 'violet', match: /gemini|google|제미나이|bard/ },
-  { id: 'lounge', x: 82, y: 78, palette: 'mint' },
-  { id: 'meeting', x: 21, y: 46, palette: 'sand' },
+  // The boss's study at the back right, behind the bookshelf wall.
+  { id: 'boss', x: 88.5, y: 33, palette: 'leaf', match: /망고|mango|orchestrat|총괄|오케스트/ },
+  // The four team lead desks, one per rug: research, content, engineering, ops.
+  { id: 'honey', x: 36, y: 45, palette: 'honey', match: /chatgpt|openai|gpt|챗지피티/ },
+  { id: 'rose', x: 58.5, y: 49.5, palette: 'rose', match: /claude|anthropic|클로드/ },
+  { id: 'sky', x: 24.5, y: 67.5, palette: 'sky', match: /codex|코덱스/ },
+  { id: 'cream', x: 49.5, y: 76, palette: 'cream', match: /aside|어사이드/ },
+  // The glass CEO room at the back left, where the lavender critter works.
+  { id: 'violet', x: 17.5, y: 29, palette: 'violet', match: /gemini|google|제미나이|bard/ },
+  { id: 'lounge', x: 82.5, y: 79, palette: 'mint' },
+  { id: 'meeting', x: 14, y: 89, palette: 'sand' },
 ];
 
 /**

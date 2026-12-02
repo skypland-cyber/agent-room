@@ -69,6 +69,12 @@ export const en: Record<MessageKey, string> = {
   'diorama.chipAria': '{name} just spoke too',
   'diorama.chatOpen': 'Open team chat',
   'diorama.chatClose': 'Collapse team chat',
+  'diorama.zone.ceo': 'CEO office',
+  'diorama.zone.boss': 'Chief office',
+  'diorama.zone.research': 'Research',
+  'diorama.zone.content': 'Content',
+  'diorama.zone.dev': 'Engineering',
+  'diorama.zone.ops': 'Ops · DB',
 
   // ── team chat ────────────────────────────────────────────────────────────
   'chat.title': 'Team chat',
