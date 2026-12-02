@@ -23,6 +23,10 @@ import { OfficeArchivePanel } from './OfficeArchivePanel.js';
 import { OfficeTodayCard, UsageGauge } from './OfficeTodayCard.js';
 import { OfficeShortsStudio } from './OfficeShortsStudio.js';
 import { OfficeDailyCheckPanel } from './OfficeDailyCheckPanel.js';
+import { OfficeAgencyStudio } from './OfficeAgencyStudio.js';
+import { AgencyMarginCalculator } from './AgencyMarginCalculator.js';
+import { AgencyDetailPageBuilder } from './AgencyDetailPageBuilder.js';
+import { AgencyForwarderExport } from './AgencyForwarderExport.js';
 
 const now = 1_800_000_000_000;
 
@@ -514,6 +518,47 @@ describe('office screens render', () => {
     }
     expect(html).toContain('제작 이력');
     expect(html).toContain('수익 관리');
+  });
+});
+
+
+describe('purchasing agency studio', () => {
+  it('opens on the margin calculator with the three tools in reach', () => {
+    const html = renderToStaticMarkup(<OfficeAgencyStudio />);
+    expect(html).toContain('구매대행 스튜디오');
+    expect(html).toContain('마진 계산기');
+    expect(html).toContain('9블록 상세페이지');
+    expect(html).toContain('배대지 엑셀');
+    expect(html).toContain('원클릭 마진·관부가세 계산기');
+    // The default candidate is the 04번 pilot: ¥9.24 + 0.8kg + 45,900원.
+    expect(html).toContain('45,900원');
+    expect(html).toContain('유니옥션 해운 0.5kg');
+  });
+
+  it('shows the nine blocks and the publishing state', () => {
+    const html = renderToStaticMarkup(<AgencyDetailPageBuilder />);
+    expect(html).toContain('9블록 카피');
+    expect(html).toContain('법정 고지');
+    expect(html).toContain('게시 불가');
+    for (const title of ['한 줄 약속', '해외구매대행 안내', '관부가세 안내', '교환·반품 조건', 'FAQ']) {
+      expect(html).toContain(title);
+    }
+  });
+
+  it('explains the forwarder sheet before anything is pasted', () => {
+    const html = renderToStaticMarkup(<AgencyForwarderExport />);
+    expect(html).toContain('주문서 → 배대지 대량등록 변환기');
+    expect(html).toContain('개인통관고유부호');
+    expect(html).toContain('양식 v0 · 대조 필요');
+    expect(html).toContain('CSV 내려받기');
+  });
+
+  it('renders the calculator result for the default candidate', () => {
+    const html = renderToStaticMarkup(<AgencyMarginCalculator />);
+    expect(html).toContain('순마진');
+    expect(html).toContain('손익분기');
+    expect(html).toContain('권장가');
+    expect(html).toContain('면세');
   });
 });
 
