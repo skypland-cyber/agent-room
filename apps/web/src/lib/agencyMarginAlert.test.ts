@@ -56,13 +56,16 @@ describe('computeAlertRow', () => {
   it('multiplies cost and billed weight by the set quantity', () => {
     const one = computeAlertRow(row({ qty: 1 }), DEFAULT_ALERT_SETTINGS);
     const three = computeAlertRow(row({ qty: 3 }), DEFAULT_ALERT_SETTINGS);
-    expect(three.costTotal).toBeGreaterThan(one.costTotal * 2);
+    // Goods, freight and card fee scale with the set; the per-shipment customs
+    // fee does not, so compare against the fee-free part of the difference.
+    expect(three.costTotal).toBeGreaterThan(one.costTotal * 2 - 3 * 15 * 200);
+    expect(three.margin).toBeLessThan(one.margin);
   });
 
   it('is 역마진 below zero, 주의 below the row target, 통과 above it', () => {
-    // ¥25 landed at 199.14원 and 1kg 해상 costs about 11,300원 in total.
-    expect(computeAlertRow(row({ salePriceKrw: 10_000 }), DEFAULT_ALERT_SETTINGS).level).toBe('danger');
-    expect(computeAlertRow(row({ salePriceKrw: 13_500 }), DEFAULT_ALERT_SETTINGS).level).toBe('watch');
+    // ¥25 landed at 199.14원, 1kg 해상 + 통관수수료 ¥15 is about 14,300원 in total.
+    expect(computeAlertRow(row({ salePriceKrw: 13_500 }), DEFAULT_ALERT_SETTINGS).level).toBe('danger');
+    expect(computeAlertRow(row({ salePriceKrw: 17_000 }), DEFAULT_ALERT_SETTINGS).level).toBe('watch');
     expect(computeAlertRow(row({ salePriceKrw: 90_000 }), DEFAULT_ALERT_SETTINGS).level).toBe('good');
   });
 
@@ -92,8 +95,8 @@ describe('computeAlertRow', () => {
 describe('scanAlerts', () => {
   it('counts each level and finds the worst row', () => {
     const scan = scanAlerts([
-      row({ id: 'a', salePriceKrw: 10_000 }),
-      row({ id: 'b', salePriceKrw: 13_500 }),
+      row({ id: 'a', salePriceKrw: 13_500 }),
+      row({ id: 'b', salePriceKrw: 17_000 }),
       row({ id: 'c', salePriceKrw: 90_000 }),
     ], DEFAULT_ALERT_SETTINGS);
     expect(scan.danger).toBe(1);
@@ -141,7 +144,7 @@ describe('the measured sample', () => {
 describe('alertToText', () => {
   it('lists only the rows that need attention', () => {
     const scan = scanAlerts([
-      row({ id: 'a', name: '적자 상품', salePriceKrw: 10_000 }),
+      row({ id: 'a', name: '적자 상품', salePriceKrw: 13_000 }),
       row({ id: 'b', name: '안전 상품', salePriceKrw: 90_000 }),
     ], DEFAULT_ALERT_SETTINGS);
     const text = alertToText(scan.rows, DEFAULT_ALERT_SETTINGS);

@@ -1486,7 +1486,7 @@ export const ko = {
   'alert.filter.all': '전체',
   'alert.copyRisk': '위험 상품 복사',
   'alert.copied': '위험 상품 목록을 복사했습니다.',
-  'alert.formulaNote': '마진 계산기와 같은 식을 씁니다(상품가×환율×버퍼·카드, 배대지 구간 요금, Npay·판매·반품충당). 관부가세는 고객 부담으로 계산합니다.',
+  'alert.formulaNote': '마진 계산기와 같은 식에 중국 내 배송비와 배대지 통관수수료(해상 ¥15)를 더해 계산합니다(관부가세는 고객 부담). 실측 리포트의 인쇄값과는 1~5%p 차이가 날 수 있습니다.',
   'alert.form.title': '상품 추가·수정',
   'alert.form.hint': '1688 단가와 중량은 실측값을 넣으세요. 모르는 값은 추정이라고 메모에 남기는 편이 안전합니다.',
   'alert.form.name': '상품명',

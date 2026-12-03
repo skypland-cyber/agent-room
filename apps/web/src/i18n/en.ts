@@ -1467,7 +1467,7 @@ export const en: Record<MessageKey, string> = {
   'alert.filter.all': 'All',
   'alert.copyRisk': 'Copy the risk list',
   'alert.copied': 'Copied the risk list.',
-  'alert.formulaNote': 'This uses the same formula as the margin calculator (goods × rate × buffer, forwarder brackets, Npay/sales/refund fees). Duty is assumed to be paid by the customer.',
+  'alert.formulaNote': 'Same formula as the margin calculator, plus China domestic shipping and the forwarder customs fee (¥15 sea). Duty is assumed customer-paid, so a printed report margin can differ by a few points.',
   'alert.form.title': 'Add or edit a product',
   'alert.form.hint': 'Use the measured 1688 cost and weight. When a value is a guess, say so in the note.',
   'alert.form.name': 'Product name',

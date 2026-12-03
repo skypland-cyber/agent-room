@@ -63,6 +63,15 @@ export interface AlertRow extends AlertProduct {
   level: AlertLevel;
 }
 
+/**
+ * 오마이집 중국(위해)센터 일반통관 상품수수료 — 해상 ¥15 / 항공 ¥5 per shipment
+ * (2026-12-03 공시). The freight table is the transport charge only, so leaving
+ * this out understates every row by about 3,000원; the verified report
+ * (`overseas-b2b-1688-verified.md`) includes it, and matching the report is what
+ * makes the sample rows recognizable.
+ */
+export const ALERT_CUSTOMS_FEE_CNY = 15;
+
 export const ALERT_RATE_DEFAULT = 199.14;
 export const ALERT_MIN_MARGIN_DEFAULT = 15;
 export const ALERT_RATE_MIN = 170;
@@ -84,7 +93,8 @@ const FREIGHT_MODE = 'sea';
 export function alertInputs(product: AlertProduct, settings: AlertSettings): AgencyInputs {
   const rate = forwarderRate(FREIGHT_FORWARDER, FREIGHT_MODE);
   const baseFreight = rate ? bracketCharge(rate, product.weightKg * Math.max(product.qty, 1)) : 0;
-  const freight = baseFreight * (1 + settings.forwarderDeltaPct / 100);
+  // A rate change moves the transport charge, not the per-shipment customs fee.
+  const freight = baseFreight * (1 + settings.forwarderDeltaPct / 100) + ALERT_CUSTOMS_FEE_CNY * settings.exchangeRate;
 
   // The engine reads `exchangeRate` as 원/달러 and divides by `cnyPerUsd` for a
   // CNY product (that is how the calculator's 1,450 field means 205원/¥), so a
