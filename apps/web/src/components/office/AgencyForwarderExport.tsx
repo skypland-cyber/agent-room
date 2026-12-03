@@ -36,11 +36,11 @@ const FIELD_LABEL: Record<string, string> = {
   weightKg: '중량(kg)',
 };
 
-export function AgencyForwarderExport() {
+export function AgencyForwarderExport({ initialSheet }: { initialSheet?: string } = {}) {
   const { t } = useI18n();
-  const [raw, setRaw] = useState('');
-  const [lines, setLines] = useState<AgencyOrderLine[]>([]);
-  const [parsed, setParsed] = useState(false);
+  const [raw, setRaw] = useState(initialSheet ?? '');
+  const [lines, setLines] = useState<AgencyOrderLine[]>(() => (initialSheet ? parseOrderSheet(initialSheet) : []));
+  const [parsed, setParsed] = useState(Boolean(initialSheet));
 
   const checked = useMemo(() => validateOrders(lines), [lines]);
   const summary = useMemo(() => exportSummary(checked), [checked]);
@@ -76,6 +76,11 @@ export function AgencyForwarderExport() {
         <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] leading-relaxed text-amber-900">
           {OHMYZIP_TEMPLATE.note}
         </p>
+        {initialSheet ? (
+          <p className="mt-2 rounded-lg border border-accent-tint-border bg-accent-tint px-3 py-2 text-[11px] leading-relaxed text-accent-deep">
+            {t('agency.forwarder.fromOrder')}
+          </p>
+        ) : null}
       </Card>
 
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">

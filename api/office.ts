@@ -88,6 +88,9 @@ const WRITE_ACTIONS = new Set([
   'templates.save', 'templates.delete', 'templates.apply',
   'settings.save',
   'dailyCheck.save',
+  // 구매대행 주문: adding, moving, fixing or deleting an order is a write, and
+  // so is putting the sample rows in or taking them out.
+  'agencyOrders.save', 'agencyOrders.patch', 'agencyOrders.delete', 'agencyOrders.demo',
   'backup.restore',
   // 쇼핑 콘텐츠 제작팀: starting, editing and approving a short changes the queue.
   'shorts.create', 'shorts.update', 'shorts.approve', 'shorts.publish', 'shorts.stats', 'shorts.delete',
@@ -1081,6 +1084,64 @@ async function handleDailyCheck(
   return;
 }
 
+/**
+ * 구매대행 주문 — the list the live dashboard reads, and the four writes a row offers.
+ *
+ * The dashboard is deliberately not polled (the free Redis tier pays for every
+ * call), so a write answers with the whole book: the screen updates from the
+ * reply instead of spending a second read to find out what it just did.
+ */
+async function handleAgencyOrders(
+  store: ReturnType<typeof officeStore>,
+  action: string,
+  body: Record<string, unknown>,
+  res: VercelResponse,
+): Promise<void> {
+  if (action === 'agencyOrders.list') {
+    send(res, 200, { book: await office.getAgencyOrderBook(store) });
+    return;
+  }
+  if (action === 'agencyOrders.save') {
+    const order = (body.order ?? {}) as Record<string, unknown>;
+    const isNew = !str(order.id);
+    const book = await office.saveAgencyOrder(store, { order, actor: 'owner' });
+    await audit(store, OWNER, 'agency.order.save', {
+      target: str(order.id) || str(order.orderCode),
+      detail: `${isNew ? 'new' : 'edit'} ${str(order.orderCode, 60)} · ${str(order.productName, 80)}`,
+    });
+    send(res, 200, { book });
+    return;
+  }
+  if (action === 'agencyOrders.patch') {
+    const id = requireId(body);
+    const patch = (body.patch ?? {}) as Record<string, unknown>;
+    const book = await office.patchAgencyOrder(store, { id, patch, actor: 'owner' });
+    await audit(store, OWNER, 'agency.order.patch', {
+      target: id,
+      detail: Object.keys(patch).slice(0, 6).join(', '),
+    });
+    send(res, 200, { book });
+    return;
+  }
+  if (action === 'agencyOrders.delete') {
+    const id = requireId(body);
+    const book = await office.deleteAgencyOrder(store, id, 'owner');
+    await audit(store, OWNER, 'agency.order.delete', { target: id });
+    send(res, 200, { book });
+    return;
+  }
+  if (action === 'agencyOrders.demo') {
+    const enabled = bool(body.enabled);
+    const book = await office.setAgencyDemoOrders(store, enabled, 'owner');
+    await audit(store, OWNER, enabled ? 'agency.demo.seed' : 'agency.demo.clear', {
+      detail: `${book.orders.filter(order => order.isDemo).length} sample order(s)`,
+    });
+    send(res, 200, { book });
+    return;
+  }
+  throw new OfficeApiError(`Unknown agencyOrders action ${action}.`, 400, 'bad_request');
+}
+
 // ─── Entry point ──────────────────────────────────────────────────────────
 
 /**
@@ -1212,6 +1273,7 @@ async function routeOffice(
   if (action === 'settings.defaults') { send(res, 200, { settings: normalizeOfficeSettings({}) }); return; }
   if (action === 'usage.get') { await handleUsage(store, res); return; }
   if (action.startsWith('dailyCheck.')) { await handleDailyCheck(store, action, body, res); return; }
+  if (action.startsWith('agencyOrders.')) { await handleAgencyOrders(store, action, body, res); return; }
   if (action.startsWith('agents.')) { await handleAgents(store, action, body, res); return; }
   if (action.startsWith('projects.')) { await handleProjects(store, action, body, res); return; }
   if (action.startsWith('tasks.')) { await handleTasks(store, action, body, res); return; }
