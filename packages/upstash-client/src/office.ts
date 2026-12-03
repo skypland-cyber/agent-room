@@ -11,6 +11,8 @@
 // a real Redis. Documents are JSON strings behind an index set instead of
 // hashes or sorted sets: one entity, one key, one CAS.
 import type {
+  AgencyFunnelBook,
+  AgencyFunnelProduct,
   AgencyOrder,
   AgencyOrderBook,
   OfficeAgent,
@@ -26,9 +28,17 @@ import type {
   OfficeTemplate,
 } from '@agent-room/shared';
 import {
+  AGENCY_FUNNEL_LIMIT,
+  AGENCY_FUNNEL_PATCH_FIELDS,
+  AGENCY_FUNNEL_VERSION,
   AGENCY_ORDER_LIMIT,
   AGENCY_ORDER_PATCH_FIELDS,
   AGENCY_ORDER_VERSION,
+  applyAgencyFunnelChange,
+  demoAgencyFunnelProducts,
+  emptyAgencyFunnelBook,
+  normalizeAgencyFunnelBook,
+  normalizeAgencyFunnelProduct,
   OFFICE_ARCHIVE_MAX,
   OFFICE_AUDIT_RETENTION,
   OFFICE_DEFAULT_SETTINGS,
@@ -1584,5 +1594,170 @@ export async function setAgencyDemoOrders(
     const real = book.orders.filter(order => !order.isDemo);
     if (!enabled) return real;
     return [...demoAgencyOrders(now), ...real];
+  });
+}
+
+// ─── Product funnel (2-week diagnosis) ────────────────────────────────────
+//
+// One key for the whole board, for the same reason as the order book: the tab
+// shows every product together and a key per product would cost a read per row
+// on the free tier. Writes are compare-and-set, so the boss marking a verdict
+// and the assistant typing in last night's impressions cannot erase each other.
+//
+// A missing key reads as an empty board and is not written until somebody saves
+// something: opening the tab must not spend a write to store "nothing yet".
+
+const AGENCY_FUNNEL = key('agency-funnel');
+
+export async function getAgencyFunnelBook(client: UpstashClient, now = Date.now()): Promise<AgencyFunnelBook> {
+  const stored = await readJson<unknown>(client, AGENCY_FUNNEL);
+  if (stored === null) return emptyAgencyFunnelBook();
+  return normalizeAgencyFunnelBook(stored, now);
+}
+
+async function mutateAgencyFunnelBook(
+  client: UpstashClient,
+  now: number,
+  actor: string,
+  mutate: (book: AgencyFunnelBook) => AgencyFunnelProduct[],
+): Promise<AgencyFunnelBook> {
+  let saved: AgencyFunnelBook | null = null;
+  const ok = await casJson(client, AGENCY_FUNNEL, current => {
+    let base: AgencyFunnelBook;
+    if (current) {
+      let parsed: unknown = null;
+      try {
+        parsed = JSON.parse(current);
+      } catch {
+        parsed = null;
+      }
+      base = normalizeAgencyFunnelBook(parsed, now);
+    } else {
+      base = emptyAgencyFunnelBook();
+    }
+    const products = mutate(base).slice(0, AGENCY_FUNNEL_LIMIT);
+    const next: AgencyFunnelBook = {
+      version: AGENCY_FUNNEL_VERSION,
+      revision: base.revision + 1,
+      updatedAt: now,
+      updatedBy: actor,
+      products,
+    };
+    saved = next;
+    return JSON.stringify(next);
+  });
+  if (!ok || !saved) throw new ConcurrencyError();
+  return saved;
+}
+
+export interface AgencyFunnelSave {
+  /** The product to add or replace. With `id` it edits; without it, it is new. */
+  product: Record<string, unknown>;
+  actor?: string;
+}
+
+export async function saveAgencyFunnelProduct(
+  client: UpstashClient,
+  change: AgencyFunnelSave,
+  now = Date.now(),
+): Promise<AgencyFunnelBook> {
+  const actor = (change.actor ?? 'owner').trim().slice(0, 40) || 'owner';
+  const input = change.product ?? {};
+  return mutateAgencyFunnelBook(client, now, actor, book => {
+    const id = typeof input.id === 'string' ? input.id.trim() : '';
+    const existing = id ? book.products.find(product => product.id === id) : undefined;
+    if (id && !existing) throw new OfficeInputError('삭제되었거나 없는 상품입니다.', 'id');
+    const product = normalizeAgencyFunnelProduct(input, now, existing);
+    if (existing) return book.products.map(row => (row.id === existing.id ? product : row));
+    if (book.products.length >= AGENCY_FUNNEL_LIMIT) {
+      throw new OfficeInputError(`상품은 한 번에 ${AGENCY_FUNNEL_LIMIT}개까지 보관합니다. 폐기 상품을 정리해 주세요.`, 'products');
+    }
+    return [product, ...book.products];
+  });
+}
+
+export interface AgencyFunnelPatch {
+  id: string;
+  /** One-click row changes: verdict, the three counters, note, shop URL, name. */
+  patch: Record<string, unknown>;
+  actor?: string;
+}
+
+export async function patchAgencyFunnelProduct(
+  client: UpstashClient,
+  change: AgencyFunnelPatch,
+  now = Date.now(),
+): Promise<AgencyFunnelBook> {
+  const actor = (change.actor ?? 'owner').trim().slice(0, 40) || 'owner';
+  const id = (change.id ?? '').trim();
+  return mutateAgencyFunnelBook(client, now, actor, book => {
+    const existing = book.products.find(product => product.id === id);
+    if (!existing) throw new OfficeInputError('삭제되었거나 없는 상품입니다.', 'id');
+    const picked: Record<string, unknown> = {};
+    for (const field of AGENCY_FUNNEL_PATCH_FIELDS) {
+      if (change.patch && Object.prototype.hasOwnProperty.call(change.patch, field)) {
+        picked[field] = (change.patch as Record<string, unknown>)[field];
+      }
+    }
+    const product = normalizeAgencyFunnelProduct({ ...existing, ...picked }, now, existing);
+    return book.products.map(row => (row.id === product.id ? product : row));
+  });
+}
+
+export interface AgencyFunnelChangeInput {
+  id: string;
+  variable: unknown;
+  note?: unknown;
+  actor?: string;
+}
+
+/**
+ * Record the one variable that was changed and start the 1-week re-observation.
+ * The history is never edited here — only appended.
+ */
+export async function recordAgencyFunnelChange(
+  client: UpstashClient,
+  change: AgencyFunnelChangeInput,
+  now = Date.now(),
+): Promise<AgencyFunnelBook> {
+  const actor = (change.actor ?? 'owner').trim().slice(0, 40) || 'owner';
+  const id = (change.id ?? '').trim();
+  return mutateAgencyFunnelBook(client, now, actor, book => {
+    const existing = book.products.find(product => product.id === id);
+    if (!existing) throw new OfficeInputError('삭제되었거나 없는 상품입니다.', 'id');
+    const next = applyAgencyFunnelChange(existing, { variable: change.variable, note: change.note, at: now }, now);
+    return book.products.map(row => (row.id === next.id ? next : row));
+  });
+}
+
+export async function deleteAgencyFunnelProduct(
+  client: UpstashClient,
+  id: string,
+  actor = 'owner',
+  now = Date.now(),
+): Promise<AgencyFunnelBook> {
+  const clean = (id ?? '').trim();
+  return mutateAgencyFunnelBook(client, now, actor, book => {
+    if (!book.products.some(product => product.id === clean)) {
+      throw new OfficeInputError('삭제되었거나 없는 상품입니다.', 'id');
+    }
+    return book.products.filter(product => product.id !== clean);
+  });
+}
+
+/**
+ * Put the sample products in, or take them out. Seeding replaces the previous
+ * samples by their stable ids; clearing only ever removes `isDemo` rows.
+ */
+export async function setAgencyFunnelDemoProducts(
+  client: UpstashClient,
+  enabled: boolean,
+  actor = 'owner',
+  now = Date.now(),
+): Promise<AgencyFunnelBook> {
+  return mutateAgencyFunnelBook(client, now, actor, book => {
+    const real = book.products.filter(product => !product.isDemo);
+    if (!enabled) return real;
+    return [...demoAgencyFunnelProducts(now), ...real];
   });
 }

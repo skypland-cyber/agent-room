@@ -5,6 +5,8 @@
 // server refused ("login_required", "agent_daily_limit"), never a generic
 // "something went wrong", because the boss is the one who has to fix it.
 import type {
+  AgencyFunnelBook,
+  AgencyFunnelDerived,
   AgencyOrderBook,
   OfficeAgent,
   OfficeArchive,
@@ -353,3 +355,34 @@ export const deleteAgencyOrder = (id: string) =>
 /** Put the sample rows in or take them out — real orders are never touched. */
 export const setAgencyDemoOrders = (enabled: boolean) =>
   request<{ book: AgencyOrderBook }>('agencyOrders.demo', { enabled }).then(payload => payload.book);
+
+// ─── 상품별 2주 퍼널 진단 ─────────────────────────────────────────────────
+//
+// Same document discipline as the order book: `agencyFunnel.list` is the one
+// read the tab makes on open, and every write answers with the whole board AND
+// the verdicts the server derived from it (`derived`) — so a click never pays
+// for a second read to find out what it just changed.
+
+export interface AgencyFunnelReply {
+  book: AgencyFunnelBook;
+  derived: AgencyFunnelDerived;
+}
+
+export const listAgencyFunnel = () => request<AgencyFunnelReply>('agencyFunnel.list');
+
+export const saveAgencyFunnelProduct = (product: Record<string, unknown>) =>
+  request<AgencyFunnelReply>('agencyFunnel.save', { product });
+
+export const patchAgencyFunnelProduct = (id: string, patch: Record<string, unknown>) =>
+  request<AgencyFunnelReply>('agencyFunnel.patch', { id, patch });
+
+/** One variable per call, on purpose: the cycle only works if one changed. */
+export const recordAgencyFunnelChange = (id: string, variable: string, note: string) =>
+  request<AgencyFunnelReply>('agencyFunnel.change', { id, variable, note });
+
+export const deleteAgencyFunnelProduct = (id: string) =>
+  request<AgencyFunnelReply>('agencyFunnel.delete', { id });
+
+/** Put the sample products in or take them out — real products are never touched. */
+export const setAgencyFunnelDemoProducts = (enabled: boolean) =>
+  request<AgencyFunnelReply>('agencyFunnel.demo', { enabled });
