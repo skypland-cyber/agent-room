@@ -11,6 +11,7 @@
 // a real Redis. Documents are JSON strings behind an index set instead of
 // hashes or sorted sets: one entity, one key, one CAS.
 import type {
+  AgencyAdCampaign,
   AgencyFunnelBook,
   AgencyFunnelProduct,
   AgencyOrder,
@@ -28,6 +29,9 @@ import type {
   OfficeTemplate,
 } from '@agent-room/shared';
 import {
+  AGENCY_AD_CSV_MAX,
+  AGENCY_AD_LIMIT,
+  AGENCY_AD_PATCH_FIELDS,
   AGENCY_FUNNEL_LIMIT,
   AGENCY_FUNNEL_PATCH_FIELDS,
   AGENCY_FUNNEL_VERSION,
@@ -35,10 +39,13 @@ import {
   AGENCY_ORDER_PATCH_FIELDS,
   AGENCY_ORDER_VERSION,
   applyAgencyFunnelChange,
+  demoAgencyAdCampaigns,
   demoAgencyFunnelProducts,
   emptyAgencyFunnelBook,
+  normalizeAgencyAdCampaign,
   normalizeAgencyFunnelBook,
   normalizeAgencyFunnelProduct,
+  parseNaverAdCsv,
   OFFICE_ARCHIVE_MAX,
   OFFICE_AUDIT_RETENTION,
   OFFICE_DEFAULT_SETTINGS,
@@ -1615,11 +1622,23 @@ export async function getAgencyFunnelBook(client: UpstashClient, now = Date.now(
   return normalizeAgencyFunnelBook(stored, now);
 }
 
-async function mutateAgencyFunnelBook(
+interface AgencyFunnelChange {
+  products: AgencyFunnelProduct[];
+  campaigns?: AgencyAdCampaign[];
+}
+
+/**
+ * The one write path for the board's document.
+ *
+ * Products and ad campaigns share the key, so a mutation returns both halves
+ * and the half it did not touch is carried over untouched. A caller that only
+ * touches products therefore cannot erase the ad rows by saving a product.
+ */
+async function mutateAgencyFunnelDocument(
   client: UpstashClient,
   now: number,
   actor: string,
-  mutate: (book: AgencyFunnelBook) => AgencyFunnelProduct[],
+  mutate: (book: AgencyFunnelBook) => AgencyFunnelChange,
 ): Promise<AgencyFunnelBook> {
   let saved: AgencyFunnelBook | null = null;
   const ok = await casJson(client, AGENCY_FUNNEL, current => {
@@ -1635,19 +1654,29 @@ async function mutateAgencyFunnelBook(
     } else {
       base = emptyAgencyFunnelBook();
     }
-    const products = mutate(base).slice(0, AGENCY_FUNNEL_LIMIT);
+    const changed = mutate(base);
     const next: AgencyFunnelBook = {
       version: AGENCY_FUNNEL_VERSION,
       revision: base.revision + 1,
       updatedAt: now,
       updatedBy: actor,
-      products,
+      products: changed.products.slice(0, AGENCY_FUNNEL_LIMIT),
+      campaigns: (changed.campaigns ?? base.campaigns).slice(0, AGENCY_AD_LIMIT),
     };
     saved = next;
     return JSON.stringify(next);
   });
   if (!ok || !saved) throw new ConcurrencyError();
   return saved;
+}
+
+async function mutateAgencyFunnelBook(
+  client: UpstashClient,
+  now: number,
+  actor: string,
+  mutate: (book: AgencyFunnelBook) => AgencyFunnelProduct[],
+): Promise<AgencyFunnelBook> {
+  return mutateAgencyFunnelDocument(client, now, actor, book => ({ products: mutate(book) }));
 }
 
 export interface AgencyFunnelSave {
@@ -1759,5 +1788,154 @@ export async function setAgencyFunnelDemoProducts(
     const real = book.products.filter(product => !product.isDemo);
     if (!enabled) return real;
     return [...demoAgencyFunnelProducts(now), ...real];
+  });
+}
+
+// ─── Ad spend efficiency (same document as the funnel) ────────────────────
+//
+// 광고비 효율 rows live in the funnel document so the 퍼널 진단 tab still costs
+// one GET. The functions below never rebuild the products array from scratch:
+// they carry it through, so an ad import cannot drop a product and a product
+// save cannot drop the ad rows.
+
+export interface AgencyAdSave {
+  campaign: Record<string, unknown>;
+  actor?: string;
+}
+
+export async function saveAgencyAdCampaign(
+  client: UpstashClient,
+  change: AgencyAdSave,
+  now = Date.now(),
+): Promise<AgencyFunnelBook> {
+  const actor = (change.actor ?? 'owner').trim().slice(0, 40) || 'owner';
+  const input = change.campaign ?? {};
+  return mutateAgencyFunnelDocument(client, now, actor, book => {
+    const id = typeof input.id === 'string' ? input.id.trim() : '';
+    const existing = id ? book.campaigns.find(row => row.id === id) : undefined;
+    if (id && !existing) throw new OfficeInputError('삭제되었거나 없는 광고 행입니다.', 'id');
+    const campaign = normalizeAgencyAdCampaign(input, now, existing);
+    if (existing) {
+      return {
+        products: book.products,
+        campaigns: book.campaigns.map(row => (row.id === existing.id ? campaign : row)),
+      };
+    }
+    if (book.campaigns.length >= AGENCY_AD_LIMIT) {
+      throw new OfficeInputError(`광고 행은 한 번에 ${AGENCY_AD_LIMIT}개까지 보관합니다. 쓰지 않는 캠페인을 지워 주세요.`, 'campaigns');
+    }
+    return { products: book.products, campaigns: [campaign, ...book.campaigns] };
+  });
+}
+
+export interface AgencyAdPatch {
+  id: string;
+  patch: Record<string, unknown>;
+  actor?: string;
+}
+
+export async function patchAgencyAdCampaign(
+  client: UpstashClient,
+  change: AgencyAdPatch,
+  now = Date.now(),
+): Promise<AgencyFunnelBook> {
+  const actor = (change.actor ?? 'owner').trim().slice(0, 40) || 'owner';
+  const id = (change.id ?? '').trim();
+  return mutateAgencyFunnelDocument(client, now, actor, book => {
+    const existing = book.campaigns.find(row => row.id === id);
+    if (!existing) throw new OfficeInputError('삭제되었거나 없는 광고 행입니다.', 'id');
+    const picked: Record<string, unknown> = {};
+    for (const field of AGENCY_AD_PATCH_FIELDS) {
+      if (change.patch && Object.prototype.hasOwnProperty.call(change.patch, field)) {
+        picked[field] = (change.patch as Record<string, unknown>)[field];
+      }
+    }
+    const campaign = normalizeAgencyAdCampaign({ ...existing, ...picked }, now, existing);
+    return {
+      products: book.products,
+      campaigns: book.campaigns.map(row => (row.id === campaign.id ? campaign : row)),
+    };
+  });
+}
+
+export async function deleteAgencyAdCampaign(
+  client: UpstashClient,
+  id: string,
+  actor = 'owner',
+  now = Date.now(),
+): Promise<AgencyFunnelBook> {
+  const clean = (id ?? '').trim();
+  return mutateAgencyFunnelDocument(client, now, actor, book => {
+    if (!book.campaigns.some(row => row.id === clean)) {
+      throw new OfficeInputError('삭제되었거나 없는 광고 행입니다.', 'id');
+    }
+    return { products: book.products, campaigns: book.campaigns.filter(row => row.id !== clean) };
+  });
+}
+
+export interface AgencyAdImport {
+  /** Raw NAVER search-ad report — pasted text or the uploaded file's contents. */
+  csv: string;
+  /** 마진율 for reports that carry no margin column. */
+  defaultMarginPct?: unknown;
+  actor?: string;
+}
+
+/**
+ * Import a report in one write.
+ *
+ * Rows are merged by campaign name, so importing yesterday's and today's
+ * reports replaces the numbers of the campaigns they share instead of doubling
+ * them. Sample rows are never touched — a real import does not edit the demo.
+ */
+export async function importAgencyAdCsv(
+  client: UpstashClient,
+  change: AgencyAdImport,
+  now = Date.now(),
+): Promise<{ book: AgencyFunnelBook; imported: number; skipped: number; warnings: string[] }> {
+  const actor = (change.actor ?? 'owner').trim().slice(0, 40) || 'owner';
+  const csv = typeof change.csv === 'string' ? change.csv : '';
+  if (csv.length > AGENCY_AD_CSV_MAX) {
+    throw new OfficeInputError(`CSV는 ${AGENCY_AD_CSV_MAX.toLocaleString('ko-KR')}자까지 한 번에 읽습니다. 기간을 나눠 올려 주세요.`, 'csv');
+  }
+  const parsed = parseNaverAdCsv(csv, Number(change.defaultMarginPct) || 0);
+  if (parsed.rows.length === 0) {
+    throw new OfficeInputError(parsed.warnings[0] ?? '가져올 광고 행이 없습니다.', 'csv');
+  }
+  let imported = 0;
+  const book = await mutateAgencyFunnelDocument(client, now, actor, current => {
+    const campaigns = [...current.campaigns];
+    for (const row of parsed.rows) {
+      const index = campaigns.findIndex(existing => !existing.isDemo && existing.campaignName === row.campaignName);
+      const existing = index >= 0 ? campaigns[index] : undefined;
+      const campaign = normalizeAgencyAdCampaign({
+        ...(existing ?? {}),
+        productName: row.productName || existing?.productName,
+        campaignName: row.campaignName,
+        adSpend: row.adSpend,
+        adRevenue: row.adRevenue,
+        marginPct: row.marginPct,
+        source: 'csv',
+        note: `CSV ${row.lines}줄 합산`,
+      }, now, existing);
+      if (existing) campaigns[index] = campaign;
+      else campaigns.unshift(campaign);
+      imported += 1;
+    }
+    return { products: current.products, campaigns };
+  });
+  return { book, imported, skipped: parsed.skipped, warnings: parsed.warnings };
+}
+
+/** Put the five sample ad rows in, or take them out — real rows are never touched. */
+export async function setAgencyAdDemoCampaigns(
+  client: UpstashClient,
+  enabled: boolean,
+  actor = 'owner',
+  now = Date.now(),
+): Promise<AgencyFunnelBook> {
+  return mutateAgencyFunnelDocument(client, now, actor, book => {
+    const real = book.campaigns.filter(row => !row.isDemo);
+    return { products: book.products, campaigns: enabled ? [...demoAgencyAdCampaigns(now), ...real] : real };
   });
 }

@@ -30,7 +30,15 @@ import { AgencyMarginCalculator } from './AgencyMarginCalculator.js';
 import { AgencyDetailPageBuilder } from './AgencyDetailPageBuilder.js';
 import { AgencyForwarderExport } from './AgencyForwarderExport.js';
 import { AgencyFunnelBoard, ProductRow } from './AgencyFunnelBoard.js';
-import { agencyFunnelMetrics, demoAgencyFunnelProducts, demoAgencyOrders } from '@agent-room/shared';
+import { AdEfficiencyBoard } from './AdEfficiencyBoard.js';
+import { KeywordLab } from './KeywordLab.js';
+import {
+  agencyAdDerived,
+  agencyFunnelMetrics,
+  demoAgencyAdCampaigns,
+  demoAgencyFunnelProducts,
+  demoAgencyOrders,
+} from '@agent-room/shared';
 
 const now = 1_800_000_000_000;
 
@@ -537,6 +545,7 @@ describe('purchasing agency studio', () => {
     expect(html).toContain('9블록 상세페이지');
     expect(html).toContain('배대지 엑셀');
     expect(html).toContain('퍼널 진단');
+    expect(html).toContain('키워드 분석');
   });
 
   it('shows the live dashboard shell with both data scopes before any order is loaded', () => {
@@ -635,6 +644,94 @@ describe('purchasing agency studio', () => {
     expect(changeHtml).toContain('변경 이력');
     expect(changeHtml).toContain('대표이미지를 흰 배경 단독컷으로 교체');
     expect(changeHtml).toContain('재관찰 3/7일');
+  });
+
+  it('shows the ad efficiency board with its three verdicts and break-even math', () => {
+    const campaigns = demoAgencyAdCampaigns(now);
+    const derived = agencyAdDerived(campaigns, now);
+    const html = renderToStaticMarkup(
+      <AdEfficiencyBoard
+        rows={campaigns}
+        summary={derived.summary.demo}
+        metrics={derived.rows}
+        scope="demo"
+        demoCount={campaigns.length}
+        loading={false}
+        busy={null}
+        onSeed={() => undefined}
+        onImport={async () => true}
+        onSave={async () => true}
+        onDelete={() => undefined}
+      />,
+    );
+    expect(html).toContain('광고비 효율 판정');
+    expect(html).toContain('손익분기 ROAS');
+    expect(html).toContain('순이익 (광고비 차감)');
+    expect(html).toContain('충전거치대_핵심키워드');
+    // 1,250,000 / 180,000 = 694.4% — the number the decision is read from.
+    expect(html).toContain('694.4%');
+    expect(html).toContain('유지/증액');
+    expect(html).toContain('단가 하향/관찰');
+    expect(html).toContain('OFF 권장');
+    expect(html).toContain('네이버 검색광고 보고서 CSV');
+    expect(html).toContain('가상 데이터만 보고 있습니다');
+  });
+
+  it('renders the ad board empty state without breaking before any data', () => {
+    const html = renderToStaticMarkup(
+      <AdEfficiencyBoard
+        rows={[]}
+        summary={null}
+        metrics={undefined}
+        scope="real"
+        demoCount={0}
+        loading={false}
+        busy={null}
+        onSeed={() => undefined}
+        onImport={async () => true}
+        onSave={async () => true}
+        onDelete={() => undefined}
+      />,
+    );
+    expect(html).toContain('아직 광고비 기록이 없습니다');
+    expect(html).toContain('가상 샘플 넣기');
+  });
+
+  it('builds the keyword tab from one main keyword: combos, names, warnings, index', () => {
+    const html = renderToStaticMarkup(
+      <KeywordLab
+        initial={{
+          main: '작업장갑',
+          targets: '공사현장, 사무실',
+          feature: '10켤레',
+          benefit: '가성비',
+          productCount: '4800',
+          monthlySearches: '12000',
+          sample: true,
+        }}
+      />,
+    );
+    expect(html).toContain('검색키워드 분석');
+    expect(html).toContain('세부·니치 키워드 조합');
+    expect(html).toContain('공사현장 작업장갑');
+    expect(html).toContain('스마트스토어 상품명 3안');
+    expect(html).toContain('공사현장 작업장갑 10켤레');
+    expect(html).toContain('/50자');
+    // 4,800 ÷ 12,000 = 0.4 → 황금
+    expect(html).toContain('0.4');
+    expect(html).toContain('황금');
+    expect(html).toContain('무료 API 키 없음 — 수동 입력 모드');
+    expect(html).toContain('가상 샘플');
+  });
+
+  it('warns on a forbidden brand before anything is registered', () => {
+    const html = renderToStaticMarkup(
+      <KeywordLab initial={{ main: '나이키 정품 운동화', targets: '사무실', feature: '', benefit: '' }} />,
+    );
+    expect(html).toContain('사용 금지');
+    expect(html).toContain('나이키');
+    expect(html).toContain('타사 상표');
+    expect(html).toContain('타사 브랜드');
   });
 
   it('renders the calculator result for the default candidate', () => {

@@ -20,6 +20,13 @@
 //      the same time; an array of "changes" that each carry one variable is the
 //      only shape that keeps that promise checkable.
 import { OfficeInputError, newOfficeId } from './office.js';
+import {
+  AGENCY_AD_LIMIT,
+  agencyAdDerived,
+  normalizeStoredAgencyAdCampaign,
+  type AgencyAdCampaign,
+  type AgencyAdDerived,
+} from './agencyAds.js';
 
 export type AgencyFunnelVariable =
   | 'title'      // 제목·검색어
@@ -47,7 +54,13 @@ export const AGENCY_FUNNEL_STATUSES: AgencyFunnelStatus[] = [
 /** Where the funnel is judged to be broken. */
 export type AgencyFunnelBottleneck = 'no_exposure' | 'thumbnail' | 'detail' | 'good';
 
-export const AGENCY_FUNNEL_VERSION = 1;
+/**
+ * v2 adds the 광고비 효율 rows to the same document. They live here rather than
+ * under their own key because the 퍼널 진단 tab shows both: one GET returns the
+ * products, the campaigns and every verdict, and one CAS write keeps them
+ * consistent on the free Redis tier.
+ */
+export const AGENCY_FUNNEL_VERSION = 2;
 /** Products one document may hold. Well above the plan's 10–20, small enough to read in one GET. */
 export const AGENCY_FUNNEL_LIMIT = 200;
 export const AGENCY_FUNNEL_CHANGE_LIMIT = 100;
@@ -110,10 +123,12 @@ export interface AgencyFunnelBook {
   updatedAt: number;
   updatedBy?: string;
   products: AgencyFunnelProduct[];
+  /** 광고비 효율 판정 rows — product/campaign ad spend against ad revenue. */
+  campaigns: AgencyAdCampaign[];
 }
 
 export function emptyAgencyFunnelBook(): AgencyFunnelBook {
-  return { version: AGENCY_FUNNEL_VERSION, revision: 0, updatedAt: 0, products: [] };
+  return { version: AGENCY_FUNNEL_VERSION, revision: 0, updatedAt: 0, products: [], campaigns: [] };
 }
 
 const text = (value: unknown, max: number): string =>
@@ -264,6 +279,12 @@ export function normalizeAgencyFunnelBook(raw: unknown, now: number): AgencyFunn
       updatedAt: Number.isFinite(updatedAt) && updatedAt > 0 ? updatedAt : createdAt,
     });
   }
+  const campaigns: AgencyAdCampaign[] = [];
+  const campaignRows = Array.isArray(source.campaigns) ? source.campaigns : [];
+  for (const row of campaignRows) {
+    const campaign = normalizeStoredAgencyAdCampaign(row, now);
+    if (campaign && !campaigns.some(existing => existing.id === campaign.id)) campaigns.push(campaign);
+  }
   const updatedAt = Number(source.updatedAt);
   const revision = Number(source.revision);
   return {
@@ -272,6 +293,7 @@ export function normalizeAgencyFunnelBook(raw: unknown, now: number): AgencyFunn
     updatedAt: Number.isFinite(updatedAt) && updatedAt > 0 ? updatedAt : 0,
     ...(text(source.updatedBy, 40) ? { updatedBy: text(source.updatedBy, 40) } : {}),
     products: products.slice(0, AGENCY_FUNNEL_LIMIT),
+    campaigns: campaigns.slice(0, AGENCY_AD_LIMIT),
   };
 }
 
@@ -429,6 +451,8 @@ export interface AgencyFunnelDerived {
   /** Per-product verdict, keyed by id. */
   products: Record<string, AgencyFunnelMetrics>;
   summary: Record<AgencyFunnelScope, AgencyFunnelSummary>;
+  /** 광고비 효율 판정 — rows plus per-scope totals, in the same reply. */
+  ads: AgencyAdDerived;
 }
 
 export function agencyFunnelDerived(book: AgencyFunnelBook, now: number): AgencyFunnelDerived {
@@ -441,6 +465,7 @@ export function agencyFunnelDerived(book: AgencyFunnelBook, now: number): Agency
       real: agencyFunnelSummary(funnelProductsInScope(book.products, 'real'), now),
       demo: agencyFunnelSummary(funnelProductsInScope(book.products, 'demo'), now),
     },
+    ads: agencyAdDerived(book.campaigns, now),
   };
 }
 

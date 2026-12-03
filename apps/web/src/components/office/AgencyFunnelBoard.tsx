@@ -29,18 +29,24 @@ import {
   AGENCY_MIN_IMPRESSIONS,
   AGENCY_OBSERVATION_DAYS,
   AGENCY_REOBSERVATION_DAYS,
+  agencyAdCampaignsInScope,
   agencyFunnelMetrics,
   funnelProductsInScope,
 } from '@agent-room/shared';
 import {
+  deleteAgencyAdCampaign,
   deleteAgencyFunnelProduct,
+  importAgencyAdCsv,
   listAgencyFunnel,
   patchAgencyFunnelProduct,
   recordAgencyFunnelChange,
+  saveAgencyAdCampaign,
   saveAgencyFunnelProduct,
+  setAgencyAdDemoCampaigns,
   setAgencyFunnelDemoProducts,
   type AgencyFunnelReply,
 } from '../../lib/officeApi.js';
+import { AdEfficiencyBoard } from './AdEfficiencyBoard.js';
 import { Badge, Button, Card, Empty, ErrorNote, Field, Input, SectionTitle, Select, TextArea, timeAgo, useOfficeAction } from './ui.js';
 import { useI18n, type MessageKey } from '../../i18n/index.js';
 import { errorText } from '../../i18n/errors.js';
@@ -128,6 +134,43 @@ export function AgencyFunnelBoard({ now = Date.now() }: { now?: number }) {
       // Putting samples in is a request to *see* them.
       setScope(enabled ? 'demo' : 'real');
     });
+
+  const adRows = reply?.book.campaigns ?? [];
+  const adDemoCount = adRows.filter(row => row.isDemo).length;
+  const scopedAds = useMemo(() => agencyAdCampaignsInScope(adRows, scope), [adRows, scope]);
+
+  const seedAds = (enabled: boolean) =>
+    run(enabled ? 'ads:seed' : 'ads:clear', async () => {
+      setReply(await setAgencyAdDemoCampaigns(enabled));
+      // Same rule as the product samples: putting them in is a request to see
+      // them, and taking them out returns to the shop's own numbers.
+      setScope(enabled ? 'demo' : 'real');
+    });
+
+  const importAds = async (csv: string, marginPct: number) => {
+    let ok = false;
+    await run('ads:import', async () => {
+      const result = await importAgencyAdCsv(csv, marginPct);
+      setReply({ book: result.book, derived: result.derived });
+      ok = true;
+    });
+    return ok;
+  };
+
+  const saveAd = async (campaign: Record<string, unknown>) => {
+    const key = campaign.id ? `ads:${String(campaign.id)}` : 'ads:add';
+    let ok = false;
+    await run(key, async () => {
+      setReply(await saveAgencyAdCampaign(campaign));
+      ok = true;
+    });
+    return ok;
+  };
+
+  const removeAd = (row: { id: string; campaignName: string }) => {
+    if (!window.confirm(t('ads.deleteConfirm', { name: row.campaignName }))) return;
+    void run(`ads:${row.id}`, async () => setReply(await deleteAgencyAdCampaign(row.id)));
+  };
 
   const patch = (id: string, change: Record<string, unknown>) =>
     run(`patch:${id}`, async () => setReply(await patchAgencyFunnelProduct(id, change)));
@@ -265,6 +308,20 @@ export function AgencyFunnelBoard({ now = Date.now() }: { now?: number }) {
           </div>
         )}
       </Card>
+
+      <AdEfficiencyBoard
+        rows={scopedAds}
+        summary={derived?.ads.summary[scope] ?? null}
+        metrics={derived?.ads.rows}
+        scope={scope}
+        demoCount={adDemoCount}
+        loading={loading}
+        busy={busy}
+        onSeed={seedAds}
+        onImport={importAds}
+        onSave={saveAd}
+        onDelete={removeAd}
+      />
     </div>
   );
 }

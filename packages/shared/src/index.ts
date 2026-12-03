@@ -26,3 +26,5 @@ export * from './shorts.js';
 export * from './dailyCheck.js';
 export * from './agencyOrders.js';
 export * from './agencyFunnel.js';
+export * from './agencyAds.js';
+export * from './keywordLab.js';

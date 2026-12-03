@@ -26,6 +26,7 @@ import {
   buildRoomDigest,
   dailyCheckCounts,
   filterAudit,
+  keywordSourceStatus,
   kstDay,
   normalizeAgentInput,
   normalizeGuidelineInput,
@@ -95,6 +96,9 @@ const WRITE_ACTIONS = new Set([
   // 상품별 2주 퍼널 진단: adding a product, typing its numbers, marking a
   // verdict, recording the one variable changed and deleting a row are writes.
   'agencyFunnel.save', 'agencyFunnel.patch', 'agencyFunnel.change', 'agencyFunnel.delete', 'agencyFunnel.demo',
+  // 광고비 효율 판정: saving a row, fixing its numbers, importing a report and
+  // dropping a row all change the same document.
+  'agencyFunnel.ads.save', 'agencyFunnel.ads.patch', 'agencyFunnel.ads.delete', 'agencyFunnel.ads.import', 'agencyFunnel.ads.demo',
   'backup.restore',
   // 쇼핑 콘텐츠 제작팀: starting, editing and approving a short changes the queue.
   'shorts.create', 'shorts.update', 'shorts.approve', 'shorts.publish', 'shorts.stats', 'shorts.delete',
@@ -1219,6 +1223,63 @@ async function handleAgencyFunnel(
     reply(book);
     return;
   }
+  // ── 광고비 효율 판정 — same document, same single read ──────────────────
+  if (action === 'agencyFunnel.ads.save') {
+    const campaign = (body.campaign ?? {}) as Record<string, unknown>;
+    const isNew = !str(campaign.id);
+    const book = await office.saveAgencyAdCampaign(store, { campaign, actor: 'owner' });
+    await audit(store, OWNER, 'agency.ads.save', {
+      target: str(campaign.id) || str(campaign.campaignName, 80),
+      detail: `${isNew ? 'new' : 'edit'} ${str(campaign.campaignName, 80)}`,
+    });
+    reply(book);
+    return;
+  }
+  if (action === 'agencyFunnel.ads.patch') {
+    const id = requireId(body);
+    const patch = (body.patch ?? {}) as Record<string, unknown>;
+    const book = await office.patchAgencyAdCampaign(store, { id, patch, actor: 'owner' });
+    await audit(store, OWNER, 'agency.ads.patch', {
+      target: id,
+      detail: Object.keys(patch).slice(0, 6).join(', '),
+    });
+    reply(book);
+    return;
+  }
+  if (action === 'agencyFunnel.ads.delete') {
+    const id = requireId(body);
+    const book = await office.deleteAgencyAdCampaign(store, id, 'owner');
+    await audit(store, OWNER, 'agency.ads.delete', { target: id });
+    reply(book);
+    return;
+  }
+  if (action === 'agencyFunnel.ads.import') {
+    const result = await office.importAgencyAdCsv(store, {
+      csv: typeof body.csv === 'string' ? body.csv : '',
+      defaultMarginPct: body.defaultMarginPct,
+      actor: 'owner',
+    });
+    await audit(store, OWNER, 'agency.ads.import', {
+      detail: `${result.imported} campaign(s), ${result.skipped} line(s) skipped`,
+    });
+    send(res, 200, {
+      book: result.book,
+      derived: agencyFunnelDerived(result.book, Date.now()),
+      imported: result.imported,
+      skipped: result.skipped,
+      warnings: result.warnings,
+    });
+    return;
+  }
+  if (action === 'agencyFunnel.ads.demo') {
+    const enabled = bool(body.enabled);
+    const book = await office.setAgencyAdDemoCampaigns(store, enabled, 'owner');
+    await audit(store, OWNER, enabled ? 'agency.ads.demo.seed' : 'agency.ads.demo.clear', {
+      detail: `${book.campaigns.filter(row => row.isDemo).length} sample campaign(s)`,
+    });
+    reply(book);
+    return;
+  }
   throw new OfficeApiError(`Unknown agencyFunnel action ${action}.`, 400, 'bad_request');
 }
 
@@ -1355,6 +1416,12 @@ async function routeOffice(
   if (action.startsWith('dailyCheck.')) { await handleDailyCheck(store, action, body, res); return; }
   if (action.startsWith('agencyOrders.')) { await handleAgencyOrders(store, action, body, res); return; }
   if (action.startsWith('agencyFunnel.')) { await handleAgencyFunnel(store, action, body, res); return; }
+  if (action === 'keywords.status') {
+    // Which free-tier keys exist, by NAME only. No Redis call and no external
+    // request: the tab must open for someone who has configured nothing.
+    send(res, 200, { sources: keywordSourceStatus(process.env as Record<string, string | undefined>) });
+    return;
+  }
   if (action.startsWith('agents.')) { await handleAgents(store, action, body, res); return; }
   if (action.startsWith('projects.')) { await handleProjects(store, action, body, res); return; }
   if (action.startsWith('tasks.')) { await handleTasks(store, action, body, res); return; }
