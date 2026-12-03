@@ -9,8 +9,8 @@
 // Everything the boss types is escaped before it reaches HTML. The generated
 // document is self-contained (inline CSS, no external request) because it is
 // downloaded and pasted into a SmartStore editor, which strips <style> blocks
-// and scripts anyway.
-
+// and scripts anyway — so the table and FAQ styling lives on the elements
+// themselves, not in a stylesheet.
 export interface SpecRow {
   label: string;
   value: string;
@@ -43,6 +43,12 @@ export interface DetailCopyInput {
   custShipFee: number;
   /** e.g. "7~14일 (통관 지연 시 추가)". */
   deliveryDays: string;
+  /**
+   * Where the parcel ships from, as the page should say it — "중국", "미국", …
+   * Left empty it reads 중국. It also picks the duty-free limit in block 6
+   * (US$200 for a US shipment, US$150 otherwise).
+   */
+  shipFromCountry?: string;
   /** Duty sentence; generated from the price when empty. */
   dutyNote: string;
   returnPolicy: string;
@@ -107,12 +113,30 @@ export function missingLegal(company: CompanyInfo): string[] {
   return LEGAL_FIELDS.filter(field => !(company[field.key] ?? '').trim()).map(field => field.label);
 }
 
+export const DEFAULT_SHIP_FROM_COUNTRY = '중국';
+
+/** The country the page says the parcel ships from; 중국 when the field is blank. */
+export function shipFromCountryOf(input: DetailCopyInput): string {
+  return input.shipFromCountry?.trim() || DEFAULT_SHIP_FROM_COUNTRY;
+}
+
+const US_COUNTRY = /\bUS\b|\bUSA\b|\bUnited States\b|미국/i;
+
+/** Duty-free limit for the origin: US$200 from the US, US$150 from everywhere else. */
+export function dutyFreeLimitOf(country: string): number {
+  return US_COUNTRY.test(country) ? 200 : 150;
+}
+
+/** 1,450원/US$ — the same round rate the margin calculator starts from. */
+const DUTY_FX_KRW = 1_450;
+
 function dutySentence(input: DetailCopyInput): string {
   if (input.dutyNote.trim()) return input.dutyNote.trim();
-  if (input.price <= 150 * 1_400) {
-    return '이 상품은 물품가 US$150 이하로 목록통관 대상이며, 관부가세가 부과되지 않습니다. (환율에 따라 달라질 수 있습니다)';
+  const limit = dutyFreeLimitOf(shipFromCountryOf(input));
+  if (input.price <= limit * DUTY_FX_KRW) {
+    return `이 상품은 물품가 US$${limit} 이하로 목록통관 대상이며, 관부가세가 부과되지 않습니다. (환율에 따라 달라질 수 있습니다)`;
   }
-  return '물품가 US$150을 넘는 경우 관부가세가 부과되며, 부과 시 수령인이 부담합니다. 결제 전 최종 금액을 안내드립니다.';
+  return `물품가 US$${limit}을 넘는 경우 관부가세가 부과되며, 부과 시 수령인이 부담합니다. 결제 전 최종 금액을 안내드립니다.`;
 }
 
 export function buildDetailBlocks(input: DetailCopyInput): DetailBlock[] {
@@ -121,7 +145,7 @@ export function buildDetailBlocks(input: DetailCopyInput): DetailBlock[] {
   const specTable = input.specs.length
     ? input.specs.map(row => `${row.label}: ${row.value}`).join('\n')
     : '상세 스펙은 판매처 사정에 따라 일부 달라질 수 있습니다.';
-  const shipping = `해외(중국)에서 출고되는 구매대행 상품입니다. 결제 후 보통 ${input.deliveryDays.trim() || '7~14일'} 소요되며, 통관·항공편 사정에 따라 지연될 수 있습니다.`;
+  const shipping = `해외(${shipFromCountryOf(input)})에서 출고되는 구매대행 상품입니다. 결제 후 보통 ${input.deliveryDays.trim() || '7~14일'} 소요되며, 통관·항공편 사정에 따라 지연될 수 있습니다.`;
   const returns = input.returnPolicy.trim()
     || '수령 후 7일 이내 교환·반품 신청이 가능합니다. 단순변심의 경우 왕복 국제배송비가 발생하며, 상품 하자 시 판매자가 부담합니다.';
   const faq = (input.faq.length ? input.faq : DEFAULT_FAQ)
@@ -225,16 +249,16 @@ export function buildDetailHtml(input: DetailCopyInput): string {
   const returns = body('returns');
   const legal = body('legal');
   const specRows = (input.specs.length ? input.specs : [{ label: '스펙', value: '판매처 표기 기준' }])
-    .map(row => `        <tr><th>${escapeHtml(row.label)}</th><td>${escapeHtml(row.value)}</td></tr>`)
+    .map(row => `        <tr><th style="width:34%;border-bottom:1px solid #e7e5e4;padding:8px 4px;text-align:left;vertical-align:top;color:#78716c;font-weight:600;">${escapeHtml(row.label)}</th><td style="border-bottom:1px solid #e7e5e4;padding:8px 4px;text-align:left;vertical-align:top;">${escapeHtml(row.value)}</td></tr>`)
     .join('\n');
   const faqRows = (input.faq.length ? input.faq : DEFAULT_FAQ)
-    .map(item => `      <div class="faq"><p class="q">Q. ${escapeHtml(item.q)}</p><p class="a">A. ${escapeHtml(item.a)}</p></div>`)
+    .map(item => `      <div style="border-bottom:1px solid #e7e5e4;padding:10px 0;"><p style="margin:0 0 4px;font-size:14px;font-weight:600;">Q. ${escapeHtml(item.q)}</p><p style="margin:0;font-size:13px;line-height:1.8;color:#57534e;">A. ${escapeHtml(item.a)}</p></div>`)
     .join('\n');
   const priceLine = input.custShipFee > 0
     ? `${WON(input.price)} + 배송비 ${WON(input.custShipFee)}`
     : `${WON(input.price)} (무료배송)`;
   const kc = input.kcNotice.trim()
-    ? `<p class="notice">${nl2br(input.kcNotice)}</p>`
+    ? `<p style="margin:14px 0 0;font-size:12px;line-height:1.8;color:#78716c;">${nl2br(input.kcNotice)}</p>`
     : '';
 
   return `<!doctype html>
@@ -290,14 +314,6 @@ ${faqRows}
     <p style="margin:8px 0 0;color:#a8a29e;">본 상품은 해외 구매대행 상품으로, 통관 주체는 구매자입니다.</p>
   </footer>
 </div>
-<style>
-  table th, table td { border-bottom:1px solid #e7e5e4; padding:8px 4px; text-align:left; vertical-align:top; }
-  table th { width:34%; color:#78716c; font-weight:600; }
-  .faq { border-bottom:1px solid #e7e5e4; padding:10px 0; }
-  .faq .q { margin:0 0 4px; font-size:14px; font-weight:600; }
-  .faq .a { margin:0; font-size:13px; line-height:1.8; color:#57534e; }
-  .notice { margin:14px 0 0; font-size:12px; line-height:1.8; color:#78716c; }
-</style>
 </body>
 </html>`;
 }

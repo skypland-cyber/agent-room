@@ -182,13 +182,42 @@ describe('04번 샤워기 필터 pilot (¥16.86 · 0.8kg · 45,900원)', () => {
     const loss = computeMargin({ ...pilot, sellingPrice: 8_000 });
     expect(loss.warnings).toContain('negative');
   });
+
+  it('reads the $80 warning in US$ so a ¥100 item does not trip it', () => {
+    // ¥100 is about $14 at ¥7.07/$ — below the $80 headroom line.
+    const cny = computeMargin({ ...pilot, productPrice: 100, sellingPrice: 45_900 });
+    expect(round(cny.dutiableUsd)).toBe(14);
+    expect(cny.warnings).not.toContain('priceAbove80');
+    // The same goods value typed straight in US$ does trip it once it is past $80.
+    const usd = computeMargin({ ...base, currency: 'USD', productPrice: 100, sellingPrice: 200_000 });
+    expect(round(usd.dutiableUsd)).toBe(100);
+    expect(usd.warnings).toContain('priceAbove80');
+    // ¥600 ≈ $85 crosses the line too, so the check is the conversion, not the currency.
+    const dearCny = computeMargin({ ...pilot, productPrice: 600, sellingPrice: 200_000 });
+    expect(round(dearCny.dutiableUsd)).toBe(85);
+    expect(dearCny.warnings).toContain('priceAbove80');
+  });
 });
 
 describe('price ending', () => {
   it('rounds up to the requested ending', () => {
     expect(roundToEnding(42_727, 900)).toBe(42_900);
     expect(roundToEnding(57_455, 900)).toBe(57_900);
-    expect(roundToEnding(43_000, 900)).toBe(42_900);
-    expect(roundToEnding(1_000, 900)).toBe(900);
+    expect(roundToEnding(42_900, 900)).toBe(42_900);
+  });
+
+  it('never returns a price below the one it was given', () => {
+    // The bug the T-25 review caught: 42,950 used to come back as 42,900.
+    expect(roundToEnding(42_950, 900)).toBe(43_900);
+    expect(roundToEnding(43_000, 900)).toBe(43_900);
+    expect(roundToEnding(1_000, 900)).toBe(1_900);
+    for (const ending of [900, 500, 0]) {
+      for (const price of [1, 999, 1_000, 1_001, 42_950, 43_000, 43_001, 99_999]) {
+        const recommended = roundToEnding(price, ending);
+        expect(recommended).toBeGreaterThanOrEqual(price);
+        expect(recommended % 1_000).toBe(ending);
+      }
+    }
+    expect(roundToEnding(Number.POSITIVE_INFINITY, 900)).toBe(Number.POSITIVE_INFINITY);
   });
 });

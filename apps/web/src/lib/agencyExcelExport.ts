@@ -70,7 +70,7 @@ export interface ValidatedOrder {
 
 const digits = (value: string) => value.replace(/[^0-9]/g, '');
 
-/** Chinese customs IDs: P + 12 digits (13 characters). */
+/** Korean personal customs clearance code (개인통관고유부호): P + 12 digits (13 characters). */
 export const CUSTOMS_ID_PATTERN = /^P\d{12}$/i;
 
 export function validateOrder(line: AgencyOrderLine): OrderIssue[] {
@@ -89,8 +89,19 @@ export function validateOrder(line: AgencyOrderLine): OrderIssue[] {
   if (!(line.qty >= 1)) issues.push({ field: 'qty', message: '수량은 1 이상이어야 합니다.' });
   if (!(line.unitPriceUsd > 0)) issues.push({ field: 'unitPriceUsd', message: '단가(USD)가 0입니다.' });
   if (!(line.weightKg > 0)) issues.push({ field: 'weightKg', message: '중량이 0입니다.' });
-  if (line.recipientName.includes('+') || line.address1.includes('+')) {
-    issues.push({ field: 'address1', message: '주소에 "+"가 있습니다. 오마이집은 "+"를 주소 구분자로 씁니다.' });
+  // The forwarder joins 주소 and 상세주소 with "+" itself, so a "+" anywhere in
+  // either address column splits the address in the wrong place. The detailed
+  // address was missed by the first pass; it is the column people actually paste
+  // "101동+1203호" into.
+  const plusIn = [
+    { field: 'address1', value: line.address1 },
+    { field: 'address2', value: line.address2 ?? '' },
+  ].filter(entry => entry.value.includes('+'));
+  for (const entry of plusIn) {
+    issues.push({ field: entry.field, message: '주소에 "+"가 있습니다. 오마이집은 "+"를 주소 구분자로 씁니다.' });
+  }
+  if (line.recipientName.includes('+')) {
+    issues.push({ field: 'recipientName', message: '수취인명에 "+"가 있습니다. "+"는 주소 구분자로 쓰입니다.' });
   }
   return issues;
 }
@@ -158,11 +169,58 @@ const HEADER_ALIASES: Record<string, keyof AgencyOrderLine> = {
   배송메모: 'memo',
 };
 
+/**
+ * Split one CSV/TSV line, honouring double quotes.
+ *
+ * A plain `split(delimiter)` shifts every column after an address like
+ * `"서울시 중구 세종대로 110, 101동 1203호"`, so the customs ID ends up in the
+ * weight column and the row looks valid but is wrong — the failure only shows up
+ * at the forwarder. Quoted cells keep their delimiter, `""` is one `"`, and an
+ * unclosed quote runs to the end of the line instead of throwing away the row.
+ * The delimiter is picked from the header so a tab export that contains commas
+ * in text stays intact.
+ */
+export function splitDelimited(line: string, delimiter: string): string[] {
+  const cells: string[] = [];
+  let cell = '';
+  let quoted = false;
+  for (let index = 0; index < line.length; index += 1) {
+    const char = line[index];
+    if (quoted) {
+      if (char === '"') {
+        if (line[index + 1] === '"') {
+          cell += '"';
+          index += 1;
+        } else {
+          quoted = false;
+        }
+      } else {
+        cell += char;
+      }
+      continue;
+    }
+    if (char === '"' && cell.trim() === '') {
+      quoted = true;
+      cell = '';
+      continue;
+    }
+    if (char === delimiter) {
+      cells.push(cell.trim());
+      cell = '';
+      continue;
+    }
+    cell += char;
+  }
+  cells.push(cell.trim());
+  return cells;
+}
+
 export function parseOrderSheet(text: string): AgencyOrderLine[] {
   const lines = text.split(/\r?\n/).filter(line => line.trim());
   const [headerLine, ...rows] = lines;
   if (!headerLine) return [];
-  const split = (line: string) => (line.includes('\t') ? line.split('\t') : line.split(',')).map(cell => cell.replace(/^"|"$/g, '').trim());
+  const delimiter = headerLine.includes('\t') ? '\t' : ',';
+  const split = (line: string) => splitDelimited(line, delimiter);
   const headers = split(headerLine).map(cell => HEADER_ALIASES[cell.toLowerCase()] ?? HEADER_ALIASES[cell]);
   return rows.map(cells => {
     const values = split(cells);

@@ -64,6 +64,36 @@ describe('9-block detail copy', () => {
     expect(dear?.body).toContain('관부가세가 부과');
   });
 
+  it('names the country the parcel ships from, 중국 when it is left blank', () => {
+    const passive = buildDetailBlocks(input)[4];
+    expect(passive?.body).toContain('해외(중국)');
+    const fromUs = buildDetailBlocks({ ...input, shipFromCountry: '미국' })[4];
+    expect(fromUs?.body).toContain('해외(미국)');
+    expect(fromUs?.body).not.toContain('중국');
+    const custom = buildDetailBlocks({ ...input, shipFromCountry: '  ' })[4];
+    expect(custom?.body).toContain('해외(중국)');
+  });
+
+  it('uses the US$200 duty-free limit for a US shipment and US$150 otherwise', () => {
+    // 200,000원 is under $200 but over $150 at 1,450원/$.
+    const fromUs = buildDetailBlocks({ ...input, price: 290_000, shipFromCountry: '미국' })[5];
+    expect(fromUs?.body).toContain('US$200 이하');
+    expect(fromUs?.body).toContain('목록통관');
+    const fromCn = buildDetailBlocks({ ...input, price: 290_000 })[5];
+    expect(fromCn?.body).toContain('US$150');
+    expect(fromCn?.body).toContain('관부가세가 부과');
+  });
+
+  it('carries the table and FAQ styling inline, with no <style> block to strip', () => {
+    const page = buildDetailHtml(input);
+    expect(page).not.toContain('<style');
+    expect(page).not.toContain('class="faq"');
+    expect(page).toContain('border-bottom:1px solid #e7e5e4');
+    // The spec table's label cell keeps its 34% column and muted colour inline.
+    expect(page).toContain('<th style="width:34%');
+    expect(page).toContain('<td style="border-bottom:1px solid #e7e5e4');
+  });
+
   it('carries the legal notice into the page and the escape-safe HTML', () => {
     const page = buildDetailHtml(input);
     expect(page).toContain('통신판매업 신고번호');

@@ -1189,6 +1189,8 @@ export const ko = {
   'detail.category': '카테고리',
   'detail.price': '판매가',
   'detail.shipFee': '고객 배송비',
+  'detail.shipFrom': '발송국',
+  'detail.shipFromHint': '상세페이지 5번 블록에 적히는 출고 국가입니다. 비우면 중국.',
   'detail.promise': '한 줄 약속',
   'detail.promiseHint': '비우면 상품명과 구성으로 만듭니다.',
   'detail.why': '왜 필요한가 (사용 장면)',

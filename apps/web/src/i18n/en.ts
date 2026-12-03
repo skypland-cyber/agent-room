@@ -1170,6 +1170,8 @@ export const en: Record<MessageKey, string> = {
   'detail.category': 'Category',
   'detail.price': 'Price',
   'detail.shipFee': 'Customer shipping',
+  'detail.shipFrom': 'Ships from',
+  'detail.shipFromHint': 'The origin country written into block 5. Blank reads China.',
   'detail.promise': 'One-line promise',
   'detail.promiseHint': 'Left blank, it is built from the name and contents.',
   'detail.why': 'Why it is needed (the scene)',
