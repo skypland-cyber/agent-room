@@ -1,8 +1,10 @@
 // 구매대행 스튜디오 — what the agency pipeline needs, in one tab.
 //
 // 실시간 운영 answers "where is every order and how much money is tied up",
-// then the three desk tools answer what comes next: what it costs and what to
-// charge, the nine-block page, and the order sheet the forwarder accepts.
+// 퍼널 진단 answers "which registered product stopped earning, and what did we
+// change last time", then the three desk tools answer what comes next: what it
+// costs and what to charge, the nine-block page, and the order sheet the
+// forwarder accepts.
 //
 // The live half is the default because it is the screen that is opened every
 // day. Only it talks to the server, and only on open / refresh / a click — the
@@ -14,14 +16,16 @@ import { AgencyCsTools } from './AgencyCsTools.js';
 import { AgencyMarginCalculator } from './AgencyMarginCalculator.js';
 import { AgencyDetailPageBuilder } from './AgencyDetailPageBuilder.js';
 import { AgencyForwarderExport } from './AgencyForwarderExport.js';
+import { AgencyFunnelBoard } from './AgencyFunnelBoard.js';
 import { Card } from './ui.js';
 import { useI18n, type MessageKey } from '../../i18n/index.js';
 
-type AgencyTab = 'live' | 'margin' | 'detail' | 'forwarder';
+type AgencyTab = 'live' | 'funnel' | 'margin' | 'detail' | 'forwarder';
 type LiveView = 'orders' | 'cs';
 
 const TABS: Array<{ key: AgencyTab; labelKey: MessageKey; hintKey: MessageKey }> = [
   { key: 'live', labelKey: 'agency.tab.live', hintKey: 'agency.hint.live' },
+  { key: 'funnel', labelKey: 'agency.tab.funnel', hintKey: 'agency.hint.funnel' },
   { key: 'margin', labelKey: 'agency.tab.margin', hintKey: 'agency.hint.margin' },
   { key: 'detail', labelKey: 'agency.tab.detail', hintKey: 'agency.hint.detail' },
   { key: 'forwarder', labelKey: 'agency.tab.forwarder', hintKey: 'agency.hint.forwarder' },
@@ -112,6 +116,8 @@ export function OfficeAgencyStudio() {
         ) : (
           <AgencyCsTools order={focusOrder} onClear={() => setFocusOrder(null)} />
         )
+      ) : tab === 'funnel' ? (
+        <AgencyFunnelBoard />
       ) : tab === 'margin' ? (
         <AgencyMarginCalculator />
       ) : tab === 'detail' ? (

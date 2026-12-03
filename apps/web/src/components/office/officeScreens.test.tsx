@@ -29,7 +29,8 @@ import { AgencyCsTools } from './AgencyCsTools.js';
 import { AgencyMarginCalculator } from './AgencyMarginCalculator.js';
 import { AgencyDetailPageBuilder } from './AgencyDetailPageBuilder.js';
 import { AgencyForwarderExport } from './AgencyForwarderExport.js';
-import { demoAgencyOrders } from '@agent-room/shared';
+import { AgencyFunnelBoard, ProductRow } from './AgencyFunnelBoard.js';
+import { agencyFunnelMetrics, demoAgencyFunnelProducts, demoAgencyOrders } from '@agent-room/shared';
 
 const now = 1_800_000_000_000;
 
@@ -535,6 +536,7 @@ describe('purchasing agency studio', () => {
     expect(html).toContain('마진 계산기');
     expect(html).toContain('9블록 상세페이지');
     expect(html).toContain('배대지 엑셀');
+    expect(html).toContain('퍼널 진단');
   });
 
   it('shows the live dashboard shell with both data scopes before any order is loaded', () => {
@@ -585,6 +587,54 @@ describe('purchasing agency studio', () => {
     expect(html).toContain('개인통관고유부호');
     expect(html).toContain('양식 v0 · 대조 필요');
     expect(html).toContain('CSV 내려받기');
+  });
+
+  it('opens the funnel board on the shop scope with the four verdict counters', () => {
+    const html = renderToStaticMarkup(<AgencyFunnelBoard now={now} />);
+    expect(html).toContain('상품별 2주 퍼널 진단');
+    expect(html).toContain('실제 운영 데이터');
+    expect(html).toContain('시뮬레이션(가상) 데이터');
+    expect(html).toContain('2주 경과 진단 필요');
+    expect(html).toContain('스케일업 후보');
+    expect(html).toContain('폐기');
+    expect(html).toContain('노출 100회 미만은 판정하지 않고');
+  });
+
+  it('shows a product with its numbers, live CTR/CVR, bottleneck and change history', () => {
+    const products = demoAgencyFunnelProducts(now);
+    const imageBroken = products[1]!;   // 2주 경과 · 클릭률 1.1%
+    const reobserving = products[3]!;   // 변수 1개 수정 후 재관찰
+    const imageHtml = renderToStaticMarkup(
+      <ProductRow
+        product={imageBroken}
+        metrics={agencyFunnelMetrics(imageBroken, now)}
+        now={now}
+        busy={null}
+        onPatch={() => undefined}
+        onRecord={async () => true}
+        onDelete={() => undefined}
+      />,
+    );
+    expect(imageHtml).toContain(imageBroken.productName);
+    expect(imageHtml).toContain('대표이미지 개선');
+    expect(imageHtml).toContain('등록 16일');
+    expect(imageHtml).toContain('1.11%');
+    expect(imageHtml).toContain('540');
+
+    const changeHtml = renderToStaticMarkup(
+      <ProductRow
+        product={reobserving}
+        metrics={agencyFunnelMetrics(reobserving, now)}
+        now={now}
+        busy={null}
+        onPatch={() => undefined}
+        onRecord={async () => true}
+        onDelete={() => undefined}
+      />,
+    );
+    expect(changeHtml).toContain('변경 이력');
+    expect(changeHtml).toContain('대표이미지를 흰 배경 단독컷으로 교체');
+    expect(changeHtml).toContain('재관찰 3/7일');
   });
 
   it('renders the calculator result for the default candidate', () => {

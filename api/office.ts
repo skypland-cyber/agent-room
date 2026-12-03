@@ -20,6 +20,7 @@ import {
   DailyCheckCorruptError,
   DailyCheckStaleError,
   OfficeInputError,
+  agencyFunnelDerived,
   archiveMatches,
   archiveSnippet,
   buildRoomDigest,
@@ -91,6 +92,9 @@ const WRITE_ACTIONS = new Set([
   // 구매대행 주문: adding, moving, fixing or deleting an order is a write, and
   // so is putting the sample rows in or taking them out.
   'agencyOrders.save', 'agencyOrders.patch', 'agencyOrders.delete', 'agencyOrders.demo',
+  // 상품별 2주 퍼널 진단: adding a product, typing its numbers, marking a
+  // verdict, recording the one variable changed and deleting a row are writes.
+  'agencyFunnel.save', 'agencyFunnel.patch', 'agencyFunnel.change', 'agencyFunnel.delete', 'agencyFunnel.demo',
   'backup.restore',
   // 쇼핑 콘텐츠 제작팀: starting, editing and approving a short changes the queue.
   'shorts.create', 'shorts.update', 'shorts.approve', 'shorts.publish', 'shorts.stats', 'shorts.delete',
@@ -1142,6 +1146,82 @@ async function handleAgencyOrders(
   throw new OfficeApiError(`Unknown agencyOrders action ${action}.`, 400, 'bad_request');
 }
 
+/**
+ * 상품별 2주 퍼널 진단 — the board and the five writes a row offers.
+ *
+ * Every reply carries the verdicts computed here (`derived`) beside the stored
+ * document, so the screen never calculates a CTR the server disagrees with and
+ * a click never spends a second read to learn what it just changed.
+ */
+async function handleAgencyFunnel(
+  store: ReturnType<typeof officeStore>,
+  action: string,
+  body: Record<string, unknown>,
+  res: VercelResponse,
+): Promise<void> {
+  const reply = (book: Awaited<ReturnType<typeof office.getAgencyFunnelBook>>) =>
+    send(res, 200, { book, derived: agencyFunnelDerived(book, Date.now()) });
+
+  if (action === 'agencyFunnel.list') {
+    reply(await office.getAgencyFunnelBook(store));
+    return;
+  }
+  if (action === 'agencyFunnel.save') {
+    const product = (body.product ?? {}) as Record<string, unknown>;
+    const isNew = !str(product.id);
+    const book = await office.saveAgencyFunnelProduct(store, { product, actor: 'owner' });
+    await audit(store, OWNER, 'agency.funnel.save', {
+      target: str(product.id) || str(product.productName, 80),
+      detail: `${isNew ? 'new' : 'edit'} ${str(product.productName, 80)}`,
+    });
+    reply(book);
+    return;
+  }
+  if (action === 'agencyFunnel.patch') {
+    const id = requireId(body);
+    const patch = (body.patch ?? {}) as Record<string, unknown>;
+    const book = await office.patchAgencyFunnelProduct(store, { id, patch, actor: 'owner' });
+    await audit(store, OWNER, 'agency.funnel.patch', {
+      target: id,
+      detail: Object.keys(patch).slice(0, 6).join(', '),
+    });
+    reply(book);
+    return;
+  }
+  if (action === 'agencyFunnel.change') {
+    const id = requireId(body);
+    const book = await office.recordAgencyFunnelChange(store, {
+      id,
+      variable: body.variable,
+      note: body.note,
+      actor: 'owner',
+    });
+    await audit(store, OWNER, 'agency.funnel.change', {
+      target: id,
+      detail: `1 variable: ${str(body.variable, 20)}`,
+    });
+    reply(book);
+    return;
+  }
+  if (action === 'agencyFunnel.delete') {
+    const id = requireId(body);
+    const book = await office.deleteAgencyFunnelProduct(store, id, 'owner');
+    await audit(store, OWNER, 'agency.funnel.delete', { target: id });
+    reply(book);
+    return;
+  }
+  if (action === 'agencyFunnel.demo') {
+    const enabled = bool(body.enabled);
+    const book = await office.setAgencyFunnelDemoProducts(store, enabled, 'owner');
+    await audit(store, OWNER, enabled ? 'agency.funnel.demo.seed' : 'agency.funnel.demo.clear', {
+      detail: `${book.products.filter(product => product.isDemo).length} sample product(s)`,
+    });
+    reply(book);
+    return;
+  }
+  throw new OfficeApiError(`Unknown agencyFunnel action ${action}.`, 400, 'bad_request');
+}
+
 // ─── Entry point ──────────────────────────────────────────────────────────
 
 /**
@@ -1274,6 +1354,7 @@ async function routeOffice(
   if (action === 'usage.get') { await handleUsage(store, res); return; }
   if (action.startsWith('dailyCheck.')) { await handleDailyCheck(store, action, body, res); return; }
   if (action.startsWith('agencyOrders.')) { await handleAgencyOrders(store, action, body, res); return; }
+  if (action.startsWith('agencyFunnel.')) { await handleAgencyFunnel(store, action, body, res); return; }
   if (action.startsWith('agents.')) { await handleAgents(store, action, body, res); return; }
   if (action.startsWith('projects.')) { await handleProjects(store, action, body, res); return; }
   if (action.startsWith('tasks.')) { await handleTasks(store, action, body, res); return; }
