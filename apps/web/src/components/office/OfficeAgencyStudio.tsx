@@ -17,15 +17,17 @@ import { AgencyMarginCalculator } from './AgencyMarginCalculator.js';
 import { AgencyDetailPageBuilder } from './AgencyDetailPageBuilder.js';
 import { AgencyForwarderExport } from './AgencyForwarderExport.js';
 import { AgencyFunnelBoard } from './AgencyFunnelBoard.js';
+import { KeywordLab } from './KeywordLab.js';
 import { Card } from './ui.js';
 import { useI18n, type MessageKey } from '../../i18n/index.js';
 
-type AgencyTab = 'live' | 'funnel' | 'margin' | 'detail' | 'forwarder';
+type AgencyTab = 'live' | 'funnel' | 'keyword' | 'margin' | 'detail' | 'forwarder';
 type LiveView = 'orders' | 'cs';
 
 const TABS: Array<{ key: AgencyTab; labelKey: MessageKey; hintKey: MessageKey }> = [
   { key: 'live', labelKey: 'agency.tab.live', hintKey: 'agency.hint.live' },
   { key: 'funnel', labelKey: 'agency.tab.funnel', hintKey: 'agency.hint.funnel' },
+  { key: 'keyword', labelKey: 'agency.tab.keyword', hintKey: 'agency.hint.keyword' },
   { key: 'margin', labelKey: 'agency.tab.margin', hintKey: 'agency.hint.margin' },
   { key: 'detail', labelKey: 'agency.tab.detail', hintKey: 'agency.hint.detail' },
   { key: 'forwarder', labelKey: 'agency.tab.forwarder', hintKey: 'agency.hint.forwarder' },
@@ -118,6 +120,8 @@ export function OfficeAgencyStudio() {
         )
       ) : tab === 'funnel' ? (
         <AgencyFunnelBoard />
+      ) : tab === 'keyword' ? (
+        <KeywordLab />
       ) : tab === 'margin' ? (
         <AgencyMarginCalculator />
       ) : tab === 'detail' ? (

@@ -8,6 +8,7 @@ import type {
   AgencyFunnelBook,
   AgencyFunnelDerived,
   AgencyOrderBook,
+  KeywordSourceStatus,
   OfficeAgent,
   OfficeArchive,
   OfficeAuditEntry,
@@ -386,3 +387,44 @@ export const deleteAgencyFunnelProduct = (id: string) =>
 /** Put the sample products in or take them out — real products are never touched. */
 export const setAgencyFunnelDemoProducts = (enabled: boolean) =>
   request<AgencyFunnelReply>('agencyFunnel.demo', { enabled });
+
+// ─── 광고비 효율 판정 (퍼널 진단 탭 안) ───────────────────────────────────
+//
+// The ad rows live in the funnel document, so these calls use the same
+// `agencyFunnel.*` action family and answer with the same `book` + `derived`
+// pair. Import is one write for the whole report: a 200-row CSV must not cost
+// 200 CAS rounds on the free tier.
+
+export const saveAgencyAdCampaign = (campaign: Record<string, unknown>) =>
+  request<AgencyFunnelReply>('agencyFunnel.ads.save', { campaign });
+
+export const patchAgencyAdCampaign = (id: string, patch: Record<string, unknown>) =>
+  request<AgencyFunnelReply>('agencyFunnel.ads.patch', { id, patch });
+
+export const deleteAgencyAdCampaign = (id: string) =>
+  request<AgencyFunnelReply>('agencyFunnel.ads.delete', { id });
+
+export interface AgencyAdImportReply extends AgencyFunnelReply {
+  imported: number;
+  skipped: number;
+  warnings: string[];
+}
+
+export const importAgencyAdCsv = (csv: string, defaultMarginPct: number) =>
+  request<AgencyAdImportReply>('agencyFunnel.ads.import', { csv, defaultMarginPct });
+
+/** Put the sample ad rows in or take them out — real rows are never touched. */
+export const setAgencyAdDemoCampaigns = (enabled: boolean) =>
+  request<AgencyFunnelReply>('agencyFunnel.ads.demo', { enabled });
+
+// ─── 검색키워드 분석 (도구) ────────────────────────────────────────────────
+//
+// No Redis here: the whole tab is a calculator. The one call asks which free
+// NAVER keys exist on the server (names only) so the screen can say whether
+// 자동 조회가 prepared but not configured.
+
+export interface KeywordSourceReply {
+  sources: KeywordSourceStatus;
+}
+
+export const getKeywordSourceStatus = () => request<KeywordSourceReply>('keywords.status');
