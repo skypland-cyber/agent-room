@@ -8,7 +8,7 @@
 //
 // The live half is the default because it is the screen that is opened every
 // day. Only it and 퍼널 진단 talk to the server, and only on open / refresh / a
-// click. The rest — 불만 리뷰 분석, 역마진 경보, 마진 계산, 상세페이지, 배대지
+// click. The rest — 키워드 분석, 불만 리뷰 분석, 역마진 경보, 마진 계산, 상세페이지, 배대지
 // 엑셀, 마케팅 카피 — run entirely in the browser and never cost a Redis command.
 import { useState } from 'react';
 import type { AgencyOrder } from '@agent-room/shared';
@@ -21,15 +21,17 @@ import { AgencyFunnelBoard } from './AgencyFunnelBoard.js';
 import { AgencyReviewAnalyzer } from './AgencyReviewAnalyzer.js';
 import { AgencyMarginAlert } from './AgencyMarginAlert.js';
 import { AgencyMarketingStudio } from './AgencyMarketingStudio.js';
+import { KeywordLab } from './KeywordLab.js';
 import { Card } from './ui.js';
 import { useI18n, type MessageKey } from '../../i18n/index.js';
 
-type AgencyTab = 'live' | 'funnel' | 'reviews' | 'alert' | 'margin' | 'detail' | 'forwarder' | 'marketing';
+type AgencyTab = 'live' | 'funnel' | 'keyword' | 'reviews' | 'alert' | 'margin' | 'detail' | 'forwarder' | 'marketing';
 type LiveView = 'orders' | 'cs';
 
 const TABS: Array<{ key: AgencyTab; labelKey: MessageKey; hintKey: MessageKey }> = [
   { key: 'live', labelKey: 'agency.tab.live', hintKey: 'agency.hint.live' },
   { key: 'funnel', labelKey: 'agency.tab.funnel', hintKey: 'agency.hint.funnel' },
+  { key: 'keyword', labelKey: 'agency.tab.keyword', hintKey: 'agency.hint.keyword' },
   { key: 'reviews', labelKey: 'agency.tab.reviews', hintKey: 'agency.hint.reviews' },
   { key: 'alert', labelKey: 'agency.tab.alert', hintKey: 'agency.hint.alert' },
   { key: 'margin', labelKey: 'agency.tab.margin', hintKey: 'agency.hint.margin' },
@@ -125,6 +127,8 @@ export function OfficeAgencyStudio() {
         )
       ) : tab === 'funnel' ? (
         <AgencyFunnelBoard />
+      ) : tab === 'keyword' ? (
+        <KeywordLab />
       ) : tab === 'reviews' ? (
         <AgencyReviewAnalyzer />
       ) : tab === 'alert' ? (
