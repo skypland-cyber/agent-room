@@ -11,6 +11,8 @@
 // a real Redis. Documents are JSON strings behind an index set instead of
 // hashes or sorted sets: one entity, one key, one CAS.
 import type {
+  AgencyOrder,
+  AgencyOrderBook,
   OfficeAgent,
   OfficeArchive,
   OfficeArchiveFile,
@@ -24,6 +26,9 @@ import type {
   OfficeTemplate,
 } from '@agent-room/shared';
 import {
+  AGENCY_ORDER_LIMIT,
+  AGENCY_ORDER_PATCH_FIELDS,
+  AGENCY_ORDER_VERSION,
   OFFICE_ARCHIVE_MAX,
   OFFICE_AUDIT_RETENTION,
   OFFICE_DEFAULT_SETTINGS,
@@ -36,7 +41,12 @@ import {
   archiveMatches,
   buildMinutes,
   dailyCheckView,
+  demoAgencyOrders,
+  emptyAgencyOrderBook,
+  normalizeAgencyOrder,
+  normalizeAgencyOrderBook,
   normalizeDailyCheck,
+  OfficeInputError,
   normalizeOfficeSettings,
   newOfficeId,
   officeBaseName,
@@ -1425,4 +1435,154 @@ export async function saveDailyCheck(
   });
   if (!ok || !saved) throw new ConcurrencyError();
   return saved;
+}
+
+// ─── Purchasing-agency orders ─────────────────────────────────────────────
+//
+// One key for the whole order list, like the daily check: the dashboard shows
+// every order together, and a key per order would cost a read per row on the
+// free tier's command budget. Every write is a compare-and-set on that key, so
+// the boss clicking a stage and the assistant syncing a tracking number cannot
+// erase each other's change.
+//
+// A missing key reads as an empty book and is not written until somebody saves
+// something: opening a tab must not cost two commands to store "nothing yet".
+
+const AGENCY_ORDERS = key('agency-orders');
+
+export async function getAgencyOrderBook(client: UpstashClient, now = Date.now()): Promise<AgencyOrderBook> {
+  const stored = await readJson<unknown>(client, AGENCY_ORDERS);
+  if (stored === null) return emptyAgencyOrderBook();
+  return normalizeAgencyOrderBook(stored, now);
+}
+
+/**
+ * Read, mutate and write the order book under the office's compare-and-set.
+ * `mutate` returns the next list; the book's revision, version and clock are
+ * this function's to set.
+ */
+async function mutateAgencyOrderBook(
+  client: UpstashClient,
+  now: number,
+  actor: string,
+  mutate: (book: AgencyOrderBook) => AgencyOrder[],
+): Promise<AgencyOrderBook> {
+  let saved: AgencyOrderBook | null = null;
+  const ok = await casJson(client, AGENCY_ORDERS, current => {
+    let base: AgencyOrderBook;
+    if (current) {
+      let parsed: unknown = null;
+      try {
+        parsed = JSON.parse(current);
+      } catch {
+        parsed = null;
+      }
+      base = normalizeAgencyOrderBook(parsed, now);
+    } else {
+      base = emptyAgencyOrderBook();
+    }
+    const orders = mutate(base).slice(0, AGENCY_ORDER_LIMIT);
+    const next: AgencyOrderBook = {
+      version: AGENCY_ORDER_VERSION,
+      revision: base.revision + 1,
+      updatedAt: now,
+      updatedBy: actor,
+      orders,
+    };
+    saved = next;
+    return JSON.stringify(next);
+  });
+  if (!ok || !saved) throw new ConcurrencyError();
+  return saved;
+}
+
+export interface AgencyOrderSave {
+  /** The order to add or replace. With `id` it edits; without it, it is new. */
+  order: Record<string, unknown>;
+  actor?: string;
+}
+
+export async function saveAgencyOrder(
+  client: UpstashClient,
+  change: AgencyOrderSave,
+  now = Date.now(),
+): Promise<AgencyOrderBook> {
+  const actor = (change.actor ?? 'owner').trim().slice(0, 40) || 'owner';
+  const input = change.order ?? {};
+  return mutateAgencyOrderBook(client, now, actor, book => {
+    const id = typeof input.id === 'string' ? input.id.trim() : '';
+    const existing = id ? book.orders.find(order => order.id === id) : undefined;
+    if (id && !existing) throw new OfficeInputError('삭제되었거나 없는 주문입니다.', 'id');
+    const order = normalizeAgencyOrder(input, now, existing);
+    if (existing) return book.orders.map(row => (row.id === existing.id ? order : row));
+    // A cap on the document: the dashboard reads all of it in one GET, and the
+    // limit is far above a solo agency's month.
+    if (book.orders.length >= AGENCY_ORDER_LIMIT) {
+      throw new OfficeInputError(`주문은 한 번에 ${AGENCY_ORDER_LIMIT}건까지 보관합니다. 정산완료 주문을 정리해 주세요.`, 'orders');
+    }
+    return [order, ...book.orders];
+  });
+}
+
+export interface AgencyOrderPatch {
+  id: string;
+  /** One-click row changes: stage, pcccError, pccc, note, sourcingOrderNo, forwarderTrackingNo. */
+  patch: Record<string, unknown>;
+  actor?: string;
+}
+
+export async function patchAgencyOrder(
+  client: UpstashClient,
+  change: AgencyOrderPatch,
+  now = Date.now(),
+): Promise<AgencyOrderBook> {
+  const actor = (change.actor ?? 'owner').trim().slice(0, 40) || 'owner';
+  const id = (change.id ?? '').trim();
+  return mutateAgencyOrderBook(client, now, actor, book => {
+    const existing = book.orders.find(order => order.id === id);
+    if (!existing) throw new OfficeInputError('삭제되었거나 없는 주문입니다.', 'id');
+    const picked: Record<string, unknown> = {};
+    for (const field of AGENCY_ORDER_PATCH_FIELDS) {
+      if (change.patch && Object.prototype.hasOwnProperty.call(change.patch, field)) {
+        picked[field] = (change.patch as Record<string, unknown>)[field];
+      }
+    }
+    const order = normalizeAgencyOrder({ ...existing, ...picked }, now, existing);
+    return book.orders.map(row => (row.id === order.id ? order : row));
+  });
+}
+
+export async function deleteAgencyOrder(
+  client: UpstashClient,
+  id: string,
+  actor = 'owner',
+  now = Date.now(),
+): Promise<AgencyOrderBook> {
+  const clean = (id ?? '').trim();
+  return mutateAgencyOrderBook(client, now, actor, book => {
+    if (!book.orders.some(order => order.id === clean)) {
+      throw new OfficeInputError('삭제되었거나 없는 주문입니다.', 'id');
+    }
+    return book.orders.filter(order => order.id !== clean);
+  });
+}
+
+/**
+ * Put the sample orders in, or take them out.
+ *
+ * Seeding replaces the previous samples by their stable ids, so pressing the
+ * button twice leaves four rows rather than eight. Clearing only ever removes
+ * `isDemo` rows: a real order is never touched by a demo button.
+ */
+export async function setAgencyDemoOrders(
+  client: UpstashClient,
+  enabled: boolean,
+  actor = 'owner',
+  now = Date.now(),
+): Promise<AgencyOrderBook> {
+  return mutateAgencyOrderBook(client, now, actor, book => {
+    const real = book.orders.filter(order => !order.isDemo);
+    if (!enabled) return real;
+    return [...demoAgencyOrders(now), ...real];
+  });
 }

@@ -5,6 +5,7 @@
 // server refused ("login_required", "agent_daily_limit"), never a generic
 // "something went wrong", because the boss is the one who has to fix it.
 import type {
+  AgencyOrderBook,
   OfficeAgent,
   OfficeArchive,
   OfficeAuditEntry,
@@ -329,3 +330,26 @@ export const shortsSaveStats = (id: string, stats: { views: number; clicks: numb
   request<ShortsJobPayload>('shorts.stats', { id, stats });
 export const shortsDelete = (id: string) => request<{ removed: boolean }>('shorts.delete', { id });
 export const shortsSaveTeam = (team: ShortsTeam) => request<{ team: ShortsTeam }>('shorts.team.save', { team }).then(payload => payload.team);
+
+// ─── 구매대행 주문 (실시간 대시보드) ──────────────────────────────────────
+//
+// The order book is one document: `agencyOrders.list` is the single read the
+// live tab makes when it opens, and every write answers with the whole book so
+// the screen never spends a second request finding out what it just changed.
+// Nothing here polls — the free Redis tier pays for every call.
+
+export const listAgencyOrders = () =>
+  request<{ book: AgencyOrderBook }>('agencyOrders.list').then(payload => payload.book);
+
+export const saveAgencyOrder = (order: Record<string, unknown>) =>
+  request<{ book: AgencyOrderBook }>('agencyOrders.save', { order }).then(payload => payload.book);
+
+export const patchAgencyOrder = (id: string, patch: Record<string, unknown>) =>
+  request<{ book: AgencyOrderBook }>('agencyOrders.patch', { id, patch }).then(payload => payload.book);
+
+export const deleteAgencyOrder = (id: string) =>
+  request<{ book: AgencyOrderBook }>('agencyOrders.delete', { id }).then(payload => payload.book);
+
+/** Put the sample rows in or take them out — real orders are never touched. */
+export const setAgencyDemoOrders = (enabled: boolean) =>
+  request<{ book: AgencyOrderBook }>('agencyOrders.demo', { enabled }).then(payload => payload.book);
