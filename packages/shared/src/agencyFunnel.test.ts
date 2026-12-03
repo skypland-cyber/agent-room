@@ -141,6 +141,17 @@ describe('normalising what the screen sends', () => {
     expect(retyped.lastUpdatedStatsAt).toBe(NOW + DAY);
   });
 
+  it('cannot rewrite the change history through a full save', () => {
+    const saved = applyAgencyFunnelChange(product(), { variable: 'title', note: '키워드 교체' }, NOW - 5 * DAY);
+    const edited = normalizeAgencyFunnelProduct(
+      { productName: '새 이름', changes: [{ at: NOW, variable: 'price', note: '지어낸 이력' }] },
+      NOW,
+      saved,
+    );
+    expect(edited.changes).toHaveLength(1);
+    expect(edited.changes[0]!.variable).toBe('title');
+  });
+
   it('cannot promote a sample row to a real one by saving it', () => {
     const demo = demoAgencyFunnelProducts(NOW)[0]!;
     const edited = normalizeAgencyFunnelProduct({ ...demo, isDemo: false, productName: '바뀐 이름' }, NOW, demo);

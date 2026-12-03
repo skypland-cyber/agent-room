@@ -184,13 +184,10 @@ export function normalizeAgencyFunnelProduct(
     || clicks !== (existing?.clicks ?? 0)
     || orders !== (existing?.orders ?? 0);
 
-  const changes: AgencyFunnelChange[] = input.changes === undefined
-    ? existing?.changes ?? []
-    : (Array.isArray(input.changes) ? input.changes : [])
-      .map(row => normalizeChange(row, now))
-      .filter((row): row is AgencyFunnelChange => row !== null)
-      .sort((a, b) => a.at - b.at)
-      .slice(-AGENCY_FUNNEL_CHANGE_LIMIT);
+  // The history is the store's to keep. A full save can neither rewrite what
+  // was changed last week nor backdate a change: only `applyAgencyFunnelChange`
+  // appends, and it appends one variable with the moment it is called.
+  const changes: AgencyFunnelChange[] = existing?.changes ?? [];
 
   const lastUpdatedStatsAt = input.lastUpdatedStatsAt === undefined
     ? (statsTouched ? now : existing?.lastUpdatedStatsAt)
