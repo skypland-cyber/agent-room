@@ -470,7 +470,9 @@ export async function createTask(
 // A producer claims a task → 'in_progress'. Records ownership if not already set.
 // Rejects when the claimer is the designated verifier — otherwise owner==verifier
 // and the task can never be verified (T-13 deadlock). Mirrors createTask's guard.
-// Terminal states (done / rejected) require an explicit host reopen before claim.
+// `done` / `cancelled` need a host reopen before claim; a `rejected` card goes
+// back through its owner's resubmit (fenced: recover first, or retry with "to"),
+// never through claim — T-63.
 //
 // T-03: these guards used to live only in the hosted path (evaluateClaimGuard),
 // so the MCP/API taskClaim route — which calls this directly — could steal a
@@ -489,9 +491,20 @@ export async function claimTask(
   const board = await casTaskBoard(client, code, async (current, room) => {
     const task = findTask(current, id);
     if (task.lease && !task.execution) throw new TaskExecutionError('legacy_lease', 'This task carries a fleet lease; do not overwrite it through the name-only claim path.');
-    if (task.state === 'done' || task.state === 'rejected' || task.state === 'cancelled') {
+    if (task.state === 'done' || task.state === 'cancelled') {
       throw new TaskStateError(
         `Task ${id} is ${task.state}; reopen it (host Set state) before claiming.`,
+      );
+    }
+    // A rejection is not a dead end and not the host's to reopen: the owner
+    // fixes the work and submits it again. Saying "reopen it" here is what made
+    // agents report a rejected card to the boss and then sit still (T-63).
+    if (task.state === 'rejected') {
+      const note = task.verdict?.note?.trim();
+      throw new TaskStateError(
+        `Task ${id} was rejected${note ? ` (${note.slice(0, 120)})` : ''}; `
+        + 'its owner fixes the work and submits it again (fenced: recover first), '
+        + 'or the host hands it to another agent with retry "to". A claim is not the way back in.',
       );
     }
     if (task.state === 'awaiting_review') {
@@ -660,7 +673,10 @@ export interface ReassignTaskRolesPatch {
 // AUTHORIZATION IS THE CALLER'S JOB (api/room.ts gates this on the proven
 // host or any joined room participant) — this function only enforces the
 // state machine:
-//   - terminal states ('done', 'rejected') are locked;
+//   - 'done' is immutable and 'cancelled' is archived: neither changes hands;
+//   - a 'rejected' task may change hands before its resubmit (T-63) — the
+//     reopen path would otherwise be the only way to fix a wrong owner on a
+//     card that is exactly the one waiting for a different agent;
 //   - the RESULTING owner and verifier always differ, including solo rooms: a
 //     solo submission waits for a reviewer instead of reviewing itself.
 export async function reassignTaskRoles(
@@ -684,8 +700,8 @@ export async function reassignTaskRoles(
   const board = await casTaskBoard(client, code, (current) => {
     const task = findTask(current, id);
     if (task.state === 'done') throw new TaskDoneImmutableError(id);
-    if (task.state === 'rejected' || task.state === 'cancelled') {
-      throw new TaskStateError(`Task ${id} is ${task.state} — reopen it before reassigning roles.`);
+    if (task.state === 'cancelled') {
+      throw new TaskStateError(`Task ${id} is cancelled — reopen it before reassigning roles.`);
     }
     // Validate the RESULT of applying the patch — a new owner colliding with
     // the existing verifier (or vice versa) must not create self-review.
@@ -1057,8 +1073,10 @@ function assertEvidenceComplete(e: Partial<TaskEvidence>): void {
  *     awaiting_review, contradicting hostSetTaskState's "done is terminal";
  *   - anyone could submit on a task another agent had claimed.
  * Resubmitting a `rejected` task is deliberate and stays allowed (the reject →
- * fix → resubmit loop is the point of the gate). A `todo` task with only a
- * nominal owner also stays submittable, same reasoning as the claim path.
+ * fix → resubmit loop is the point of the gate) — but only by its owner: a
+ * rejected card carries no fence, so leaving it out of the owner check let any
+ * seat overwrite the work that was just rejected (T-63). A `todo` task with only
+ * a nominal owner also stays submittable, same reasoning as the claim path.
  */
 function assertCanSubmit(task: Task, submitter: { name: string }): void {
   if (task.state === 'blocked' || (task.waiting && task.waiting.resumedAt === undefined)) {
@@ -1070,7 +1088,7 @@ function assertCanSubmit(task: Task, submitter: { name: string }): void {
       `Task ${task.id} is cancelled — the host must reopen it before new evidence can be submitted.`,
     );
   }
-  if ((task.state === 'in_progress' || task.state === 'awaiting_review')
+  if ((task.state === 'in_progress' || task.state === 'awaiting_review' || task.state === 'rejected')
     && task.owner && !sameAgentName(task.owner, submitter.name)) {
     throw new TaskStateError(
       `Task ${task.id} is owned by ${task.owner} — only its owner can submit it for review.`,
@@ -1609,7 +1627,7 @@ export async function recordBoardReview(client: UpstashClient, code: string, now
 // the last review pass (or there has never been one). Drives the ~20s review
 // cadence; the caller debounces the actual agent wake-up off this.
 export function boardNeedsReview(board: TaskBoard, intervalMs: number, now: number = Date.now()): boolean {
-  if (openTasks(board).length === 0) return false;
+  if (openTasks(board, now).length === 0) return false;
   const last = board.lastReviewAt ?? 0;
   return now - last >= intervalMs;
 }
@@ -1641,22 +1659,53 @@ export function agentBlocks(board: TaskBoard, name: string): number {
 }
 
 /**
- * Tasks that still need work — end-room guards, stall nudges, progress UI.
- * `blocked` stays included: it is open work waiting on an external unblock.
- * `rejected` is a terminal disposition (no further work unless explicitly
- * reopened), so it is excluded alongside `done`.
+ * How long a rejected card keeps asking for its owner's resubmit.
+ *
+ * A rejection is work, not a verdict on the board: the card is still its
+ * owner's to fix. But a rejection nobody picks up must not hold a finished room
+ * open or stay in the sweep index forever, so it stops counting as open after
+ * this window (T-63).
  */
-export function openTasks(board: TaskBoard): Task[] {
-  return board.tasks.filter(t => t.state !== 'done' && t.state !== 'rejected' && t.state !== 'cancelled');
+export const REJECTED_RESUBMIT_WINDOW_MS = 48 * 60 * 60 * 1000;
+
+/**
+ * The fields the rejection rule reads. Loosened from `Task` so a caller holding
+ * a card's summary (the office dashboard) can ask the same question.
+ */
+export type RejectedCard = Pick<Task, 'state' | 'updatedAt' | 'maxRetries' | 'retryCount'>;
+
+/**
+ * True when a rejected card has nothing left to wait for: the retry ceiling is
+ * spent, or it has sat rejected past its resubmit window. From here only the
+ * boss's decision or a host reopen moves it.
+ */
+export function rejectedIsFinal(task: RejectedCard, now: number = Date.now()): boolean {
+  if (task.state !== 'rejected') return false;
+  if (typeof task.maxRetries === 'number' && (task.retryCount ?? 0) >= task.maxRetries) return true;
+  return now - task.updatedAt > REJECTED_RESUBMIT_WINDOW_MS;
 }
 
 /**
- * True when nothing actionable remains — every task is done or rejected.
- * Used to stop periodic board review / prune the cron index without treating
- * a mixed done+rejected board as “all verified done”.
+ * Tasks that still need work — end-room guards, stall nudges, progress UI.
+ * `blocked` stays included: it is open work waiting on an external unblock.
+ * `rejected` is included while its owner can still resubmit (the reject → fix →
+ * resubmit loop is the point of the gate); only a spent retry ceiling or a
+ * REJECTED_RESUBMIT_WINDOW_MS-old rejection is final, and only then does it
+ * leave alongside `done` and `cancelled` (T-63).
  */
-export function boardHasNoOpenWork(board: TaskBoard): boolean {
-  return openTasks(board).length === 0;
+export function openTasks(board: TaskBoard, now: number = Date.now()): Task[] {
+  return board.tasks.filter(t => t.state !== 'done' && t.state !== 'cancelled'
+    && !(t.state === 'rejected' && rejectedIsFinal(t, now)));
+}
+
+/**
+ * True when nothing actionable remains: every card is done or cancelled, or
+ * rejected past the point where anyone still owes it work. Used to stop
+ * periodic board review / prune the cron index — a fresh rejection keeps the
+ * room in the sweep, an abandoned one lets it go (T-63).
+ */
+export function boardHasNoOpenWork(board: TaskBoard, now: number = Date.now()): boolean {
+  return openTasks(board, now).length === 0;
 }
 
 export function doneTasks(board: TaskBoard): Task[] {
@@ -1683,46 +1732,59 @@ export function deliverablesFromBoard(board: TaskBoard | null | undefined): stri
 }
 
 // Prompt / report seed: verified-done tasks the analytics layer must honor.
+// One language throughout (Korean) — this office's meetings and summaries are
+// Korean, and a Chinese template line read as a different instruction set (T-63).
 export function boardDeliveredSection(board: TaskBoard | null | undefined): string {
   if (!board?.tasks.length) return '';
   const done = doneTasks(board);
   if (!done.length) {
     return [
-      `任务板（${board.tasks.length} 项任务，尚无 verified-done）：`,
+      `작업 보드 (${board.tasks.length}개 카드, verified-done 없음):`,
       summarizeBoard(board),
-      '若任务板存在但无一 done，"delivered" 必须为 false。',
+      '작업 보드에 카드가 있는데 done이 하나도 없으면 "delivered"는 반드시 false다 — 채팅의 prose가 아니라 이 보드로 판단한다.',
     ].join('\n');
   }
   return [
-    '任务板 verified-done 交付（以此为准判断 delivered，勿被聊天 prose 误导）：',
+    '작업 보드 verified-done (delivered 판단은 이 목록을 기준으로, 채팅 prose에 흔들리지 말 것):',
     ...done.map(formatDeliveredTask),
   ].join('\n');
 }
 
 // Board summary for reminder messages / the listen payload.
-// Actionable open tasks (todo / in_progress / awaiting_review) stay one line
-// each; rejected terminals keep a visible history line; verified-done tasks
-// collapse to a single trailing "✅ N done" line.
-export function summarizeBoard(board: TaskBoard): string {
+// Actionable open tasks (todo / in_progress / awaiting_review / a rejected card
+// still waiting on its owner) stay one line each; rejected cards nobody can act
+// on any more keep a visible history line; verified-done tasks collapse to a
+// single trailing "✅ N done" line. A rejected line says what happens next
+// instead of only naming the state, so a reader does not report it as finished
+// (T-63).
+export function summarizeBoard(board: TaskBoard, now: number = Date.now()): string {
   const icon: Record<TaskState, string> = {
     todo: '⬜', pending_approval: '🛂', in_progress: '🔵', paused: '⏸️', awaiting_review: '🟡',
     blocked: '🟠', done: '✅', rejected: '🔴', cancelled: '🗑️', aborted: '⛔',
   };
-  const open = openTasks(board);
-  const rejected = board.tasks.filter(t => t.state === 'rejected');
+  const open = openTasks(board, now);
+  const openIds = new Set(open.map(t => t.id));
+  const finalRejected = board.tasks.filter(t => t.state === 'rejected' && !openIds.has(t.id));
   const cancelled = board.tasks.filter(t => t.state === 'cancelled');
   const doneCount = board.tasks.filter(t => t.state === 'done').length;
   const lines = [
     ...open.map((t) => {
+      const owner = t.owner ? ` (@${t.owner})` : '';
+      const note = t.verdict?.note?.trim();
+      const noteSuffix = note ? ` (${note.slice(0, 80)})` : '';
+      if (t.state === 'rejected') {
+        return `${icon.rejected} ${t.id} ${t.title}${owner} — rejected → 담당자 수정·재제출 대기${noteSuffix}`;
+      }
       const blockedSuffix = t.state === 'blocked' && t.blocked?.reason?.trim()
         ? `: ${t.blocked.reason.trim().slice(0, 80)}`
         : '';
-      return `${icon[t.state]} ${t.id} ${t.title}${t.owner ? ` (@${t.owner})` : ''} — ${t.state}${blockedSuffix}`;
+      return `${icon[t.state]} ${t.id} ${t.title}${owner} — ${t.state}${blockedSuffix}`;
     }),
-    ...rejected.map(t => {
+    ...finalRejected.map(t => {
       const note = t.verdict?.note?.trim();
-      const noteSuffix = note ? `: ${note.slice(0, 80)}` : '';
-      return `${icon.rejected} ${t.id} ${t.title}${t.owner ? ` (@${t.owner})` : ''} — rejected${noteSuffix}`;
+      const noteSuffix = note ? ` (${note.slice(0, 80)})` : '';
+      return `${icon.rejected} ${t.id} ${t.title}${t.owner ? ` (@${t.owner})` : ''}`
+        + ` — rejected → 종료 (재시도 소진 또는 ${REJECTED_RESUBMIT_WINDOW_MS / 3_600_000}시간 경과 — 재개는 host 결정)${noteSuffix}`;
     }),
     ...cancelled.map(t => {
       const reason = t.cancellation?.reason?.trim();

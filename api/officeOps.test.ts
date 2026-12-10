@@ -182,6 +182,39 @@ describe('handing a room over', () => {
   });
 });
 
+describe('a rejected card is open work until its resubmit window closes (T-63)', () => {
+  it('counts a fresh rejection as open, and drops it once nobody comes back for it', async () => {
+    const cookie = await signIn();
+    const now = Date.now();
+    const { store, second } = await seedRoom(now);
+    const { REJECTED_RESUBMIT_WINDOW_MS, claimTask, submitTask, verifyTask } = await import('@agent-room/upstash-client');
+
+    const OWNER = { name: 'Pixel', client: 'cc' as const };
+    const VERIFIER = { name: 'Qwen', client: 'cc' as const };
+    const id = (second as { task: { id: string } }).task.id;
+    await claimTask(store, CODE, id, OWNER, now);
+    await submitTask(store, CODE, id, OWNER, { fileListing: 'cover.png', fileExcerpt: 'w=1200', checks: '모서리 확인' }, now);
+    await verifyTask(store, CODE, id, VERIFIER, 'rejected', '표지 색이 사양과 다름', now);
+
+    const overview = await call('overview', { freshness: 'fresh' }, cookie);
+    const room = overview.jsonBody.overview.rooms.find((item: { code: string }) => item.code === CODE);
+    // The draft card plus the rejection its owner still has to fix.
+    expect(room.openTasks).toBe(2);
+    expect(overview.jsonBody.overview.counts.openTasks).toBe(2);
+
+    // 49 hours later nobody has picked it up: the dashboard stops calling it open.
+    const board = JSON.parse(String(fake.store.get(`task-board:${CODE}`)));
+    board.tasks = board.tasks.map((task: { id: string; updatedAt: number }) => (
+      task.id === id ? { ...task, updatedAt: now - REJECTED_RESUBMIT_WINDOW_MS - 3_600_000 } : task));
+    fake.store.set(`task-board:${CODE}`, JSON.stringify(board));
+
+    const later = await call('overview', { freshness: 'fresh' }, cookie);
+    const laterRoom = later.jsonBody.overview.rooms.find((item: { code: string }) => item.code === CODE);
+    expect(laterRoom.openTasks).toBe(1);
+    expect(later.jsonBody.overview.counts.openTasks).toBe(1);
+  });
+});
+
 describe('deliverables that outlive their room', () => {
   async function seedDeliverable(now: number) {
     const { putVaultFile } = await import('@agent-room/upstash-client');

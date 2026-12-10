@@ -200,6 +200,29 @@ describe('retry and hand-off', () => {
   });
 });
 
+describe('a rejection (T-63)', () => {
+  it('tells the rejected card to fix and resubmit, not to wait for a host reopen', async () => {
+    await makeRejectedTask();
+    const err = await claimTask(client, CODE, 'T-01', OWNER, now + 1000).catch(error => error as Error);
+    expect(err).toBeInstanceOf(Error);
+    expect(err.message).toContain('fixes the work and submits it again');
+    expect(err.message).toContain('Unit price is wrong');
+    // The old wording sent the agent to the boss for a host reopen that was never needed.
+    expect(err.message).not.toMatch(/host Set state|before claiming/i);
+  });
+
+  it('refuses a resubmit by anyone but the card\'s owner', async () => {
+    await makeRejectedTask();
+    const evidence = { fileListing: 'quote.csv', fileExcerpt: 'item,qty', checks: 'totals re-checked' };
+    await expect(submitTask(client, CODE, 'T-01', QA, evidence, now + 1000))
+      .rejects.toThrow(/only its owner/i);
+    // The owner's own resubmit still goes through: that loop is the point of the gate.
+    const resubmitted = await submitTask(client, CODE, 'T-01', OWNER, evidence, now + 2000);
+    expect(resubmitted.task.state).toBe('awaiting_review');
+    expect(resubmitted.task.evidence?.submittedBy).toBe('Qwen');
+  });
+});
+
 describe('state machine compatibility', () => {
   it('keeps the legacy path untouched for tasks without office controls', async () => {
     await createTask(client, CODE, { title: 'legacy', createdBy: 'Owner', owner: OWNER.name, ownerClient: 'cc', verifier: VERIFIER.name, verifierClient: 'cc' });

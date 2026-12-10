@@ -115,6 +115,9 @@ describe('daily check', () => {
 
   it('starts a routine again the next day, keeping the deadline rows', async () => {
     const cookie = await signIn();
+    // Touch the placeholder first: an example row nobody acknowledged is dropped
+    // by the save (T-63 S1), and this test is about a deadline somebody means.
+    await call('dailyCheck.save', { patch: { id: 'example-deadline', dueAt: '2026-12-24' } }, cookie);
     await call('dailyCheck.save', { patch: { id: 'brief', status: 'done', note: '어제 결과' } }, cookie);
     const stored = JSON.parse(String(fake.store.get(KEY)));
     for (const item of stored.items) {
@@ -257,6 +260,27 @@ describe('daily check', () => {
     expect(typo.jsonBody).toMatchObject({ error: 'invalid_input', field: 'patch.dueAt' });
     const again = await call('dailyCheck.get', {}, cookie);
     expect(again.jsonBody.dailyCheck.items.find((item: any) => item.id === 'example-deadline').dueAt).toBe('2026-12-24');
+  });
+
+  it('drops an untouched example row on the first save instead of storing a fake deadline', async () => {
+    const cookie = await signIn();
+    const seed = await call('dailyCheck.get', {}, cookie);
+    expect(seed.jsonBody.dailyCheck.items.some((item: any) => item.id === 'example-deadline')).toBe(true);
+
+    const saved = await call('dailyCheck.save', {
+      patch: { id: 'brief', status: 'done', note: '메일 7통' },
+      actor: '망고',
+    }, cookie);
+    expect(saved.statusCode).toBe(200);
+    // The rows the boss actually keeps are untouched; only the placeholder goes,
+    // so seven days later the tab has no overdue nobody can clear (T-63 S1).
+    expect(saved.jsonBody.dailyCheck.items.filter((item: any) => item.kind === 'daily')).toHaveLength(8);
+    expect(saved.jsonBody.dailyCheck.items.find((item: any) => item.id === 'brief'))
+      .toMatchObject({ status: 'done', note: '메일 7통' });
+    expect(saved.jsonBody.dailyCheck.items.some((item: any) => item.id === 'example-deadline')).toBe(false);
+
+    const stored = JSON.parse(String(fake.store.get(KEY)));
+    expect(stored.items.filter((item: any) => item.kind === 'oneoff')).toHaveLength(0);
   });
 
   it('will not overwrite a stored document it cannot read', async () => {
