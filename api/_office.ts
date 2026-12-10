@@ -35,6 +35,7 @@ import {
   appendAuditSafe,
   auditEntry,
   agentCapacity,
+  rejectedIsFinal,
   officeAgentUsageKey,
   registerOfficeRoom,
   clearRoomAutoClose,
@@ -354,9 +355,23 @@ function activityRef(code: string, task: Task, now: number): AgentTaskActivity {
   };
 }
 
-/** True for states that still ask something of somebody. */
-export function isOpenTask(task: Pick<Task, 'state'>): boolean {
-  return task.state !== 'done' && task.state !== 'rejected' && task.state !== 'cancelled' && task.state !== 'aborted';
+/**
+ * True for states that still ask something of somebody.
+ *
+ * `done`, `cancelled` and `aborted` ask nothing — the work is over, archived, or
+ * stopped by the boss. A `rejected` card does ask something: its owner fixes the
+ * work and submits it again, which is why the office counts it as open while
+ * that is still possible (T-63, the same rule as openTasks in the task board).
+ * Only a spent retry ceiling or a REJECTED_RESUBMIT_WINDOW_MS-old rejection is
+ * history, and then the boss's decision is what is left.
+ */
+export function isOpenTask(
+  task: Pick<Task, 'state' | 'updatedAt' | 'maxRetries' | 'retryCount'>,
+  now: number = Date.now(),
+): boolean {
+  if (task.state === 'done' || task.state === 'cancelled' || task.state === 'aborted') return false;
+  if (task.state === 'rejected') return !rejectedIsFinal(task, now);
+  return true;
 }
 
 export interface OverviewOptions {
@@ -437,7 +452,7 @@ export async function buildOverview(store: UpstashClient, options: OverviewOptio
       }
       if (task.state === 'in_progress') inProgress += 1;
       if (task.state === 'blocked' || task.state === 'rejected') needsAttention += 1;
-      if (isOpenTask(task)) {
+      if (isOpenTask(task, now)) {
         roomOpen += 1;
         openTasks += 1;
         openTaskRefs.push(ref);
@@ -775,7 +790,7 @@ export async function roomSummaries(store: UpstashClient, now: number = Date.now
       daysLeft,
       participants: room.participants.length,
       agents: room.participants.filter(p => p.client === 'cc').length,
-      openTasks: (board?.tasks ?? []).filter(isOpenTask).length,
+      openTasks: (board?.tasks ?? []).filter(task => isOpenTask(task, now)).length,
       doneTasks: (board?.tasks ?? []).filter(task => task.state === 'done').length,
       pendingApproval: (board?.tasks ?? []).filter(task => task.state === 'pending_approval').length,
       ...(handoffUrgency({ status: room.status, daysLeft }) === 'due' ? { handoffDue: true } : {}),

@@ -1669,11 +1669,17 @@ export function agentBlocks(board: TaskBoard, name: string): number {
 export const REJECTED_RESUBMIT_WINDOW_MS = 48 * 60 * 60 * 1000;
 
 /**
+ * The fields the rejection rule reads. Loosened from `Task` so a caller holding
+ * a card's summary (the office dashboard) can ask the same question.
+ */
+export type RejectedCard = Pick<Task, 'state' | 'updatedAt' | 'maxRetries' | 'retryCount'>;
+
+/**
  * True when a rejected card has nothing left to wait for: the retry ceiling is
  * spent, or it has sat rejected past its resubmit window. From here only the
  * boss's decision or a host reopen moves it.
  */
-export function rejectedIsFinal(task: Task, now: number = Date.now()): boolean {
+export function rejectedIsFinal(task: RejectedCard, now: number = Date.now()): boolean {
   if (task.state !== 'rejected') return false;
   if (typeof task.maxRetries === 'number' && (task.retryCount ?? 0) >= task.maxRetries) return true;
   return now - task.updatedAt > REJECTED_RESUBMIT_WINDOW_MS;
