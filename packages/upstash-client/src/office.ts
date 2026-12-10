@@ -58,6 +58,7 @@ import {
   archiveMatches,
   buildMinutes,
   dailyCheckView,
+  isSeedPlaceholderRow,
   demoAgencyOrders,
   emptyAgencyOrderBook,
   normalizeAgencyOrder,
@@ -1447,6 +1448,12 @@ export async function saveDailyCheck(
       if (!memo) delete next.memo;
     }
     next = { ...next, version: DAILY_CHECK_VERSION, revision: base.revision + 1, updatedAt: now, updatedBy: actor };
+    // A seed placeholder nobody acknowledged belongs to the first screen, not
+    // to storage: kept here it would come back as a real overdue on day eight
+    // and keep the boss's attention count wrong (T-63 S1). The row survives as
+    // soon as somebody touches it — `checkedBy` is what marks it real.
+    const items = next.items.filter(item => !isSeedPlaceholderRow(item));
+    if (items.length !== next.items.length) next = { ...next, items };
     saved = next;
     return JSON.stringify(next);
   });

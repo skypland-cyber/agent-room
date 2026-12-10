@@ -9,6 +9,8 @@ import {
   allTasksDone,
   openTasks,
   boardHasNoOpenWork,
+  rejectedIsFinal,
+  REJECTED_RESUBMIT_WINDOW_MS,
   summarizeBoard,
   doneTasks,
   deliveredFromBoard,
@@ -462,7 +464,7 @@ describe('board sweep helpers', () => {
     expect(openTasks(board)).toHaveLength(0);
   });
 
-  it('openTasks excludes rejected terminals (not actionable open work)', async () => {
+  it('openTasks keeps a fresh rejection waiting on its owner, and drops one nobody can act on', async () => {
     installFakeRedis();
     const client = createClient(ENV);
     const { task: keep } = await createTask(client, CODE, {
@@ -482,12 +484,38 @@ describe('board sweep helpers', () => {
     await verifyTask(client, CODE, rejected.id, VERIFIER, 'rejected', 'superseded by later plan');
 
     const board = (await getTaskBoard(client, CODE))!;
-    const open = openTasks(board);
-    expect(open.map(t => t.id)).toEqual([keep.id]);
-    expect(open.every(t => t.state !== 'rejected')).toBe(true);
-    expect(board.tasks.find(t => t.id === rejected.id)?.state).toBe('rejected');
+    // T-63: a rejection is work its owner still owes (fix → resubmit), so the
+    // card stays open; the board must not call a room finished over it.
+    expect(openTasks(board).map(t => t.id)).toEqual([keep.id, rejected.id]);
+    expect(rejectedIsFinal(board.tasks.find(t => t.id === rejected.id)!, Date.now())).toBe(false);
+    expect(boardHasNoOpenWork(board)).toBe(false);
+
+    // 48 hours later nobody has picked it up: from here only the boss's
+    // decision (or a host reopen) moves it, so it leaves the open list.
+    const afterWindow = Date.now() + REJECTED_RESUBMIT_WINDOW_MS + 1;
+    expect(openTasks(board, afterWindow).map(t => t.id)).toEqual([keep.id]);
+    expect(boardHasNoOpenWork({ ...board, tasks: [board.tasks.find(t => t.id === rejected.id)!] }, afterWindow)).toBe(true);
     expect(allTasksDone(board)).toBe(false);
-    expect(boardHasNoOpenWork(board)).toBe(false); // keep still open
+  });
+
+  it('treats a rejection with the retry ceiling spent as final straight away', async () => {
+    installFakeRedis();
+    const client = createClient(ENV);
+    const { task } = await createTask(client, CODE, {
+      title: 'No retries left',
+      verifier: VERIFIER.name,
+      verifierClient: VERIFIER.client,
+      createdBy: 'C',
+      maxRetries: 0,
+    });
+    await claimTask(client, CODE, task.id, OWNER);
+    await submitTask(client, CODE, task.id, OWNER, FULL_EVIDENCE);
+    await verifyTask(client, CODE, task.id, VERIFIER, 'rejected', 'not this');
+
+    const board = (await getTaskBoard(client, CODE))!;
+    expect(rejectedIsFinal(board.tasks[0]!, Date.now())).toBe(true);
+    expect(openTasks(board)).toHaveLength(0);
+    expect(boardHasNoOpenWork(board)).toBe(true);
   });
 
   it('boardHasNoOpenWork is true for done+rejected boards without false allTasksDone', async () => {
@@ -513,8 +541,13 @@ describe('board sweep helpers', () => {
     await verifyTask(client, CODE, rejected.id, VERIFIER, 'rejected', 'superseded');
 
     const board = (await getTaskBoard(client, CODE))!;
-    expect(openTasks(board)).toHaveLength(0);
-    expect(boardHasNoOpenWork(board)).toBe(true);
+    // The rejection is still the owner's to fix — not finished yet.
+    expect(openTasks(board)).toHaveLength(1);
+    expect(boardHasNoOpenWork(board)).toBe(false);
+    // Once it is past its resubmit window the room really has nothing left.
+    const afterWindow = Date.now() + REJECTED_RESUBMIT_WINDOW_MS + 1;
+    expect(openTasks(board, afterWindow)).toHaveLength(0);
+    expect(boardHasNoOpenWork(board, afterWindow)).toBe(true);
     expect(allTasksDone(board)).toBe(false);
   });
 
@@ -548,12 +581,22 @@ describe('board sweep helpers', () => {
     await verifyTask(client, CODE, task.id, VERIFIER, 'rejected', 'use plan B instead');
 
     const board = (await getTaskBoard(client, CODE))!;
-    expect(openTasks(board)).toHaveLength(0);
+    // A fresh rejection is still somebody's next step, so it is visible as open
+    // work with what happens next spelled out (T-63 R5).
+    expect(openTasks(board)).toHaveLength(1);
     const summary = summarizeBoard(board);
     expect(summary).toContain('T-01 Old approach');
-    expect(summary).toContain('rejected');
+    expect(summary).toContain('rejected → 담당자 수정·재제출 대기');
     expect(summary).toContain('use plan B instead');
     expect(summary).not.toMatch(/✅ \d+ done/);
+
+    // Past the resubmit window it is history: the same line, but no longer work.
+    const afterWindow = Date.now() + REJECTED_RESUBMIT_WINDOW_MS + 1;
+    expect(openTasks(board, afterWindow)).toHaveLength(0);
+    const later = summarizeBoard(board, afterWindow);
+    expect(later).toContain('T-01 Old approach');
+    expect(later).toContain('종료');
+    expect(later).toContain('use plan B instead');
   });
 
   it('summarizeBoard aggregates done tasks into a single trailing line', async () => {
@@ -792,12 +835,27 @@ describe('role reassignment (owner/verifier escape hatch)', () => {
     ).rejects.toBeInstanceOf(TaskDoneImmutableError);
   });
 
-  it('rejects reassignment of a rejected task — terminal work is locked', async () => {
+  it('lets a rejected task change hands without a reopen, keeping it rejected', async () => {
     installFakeRedis();
     const client = createClient(ENV);
     await createTask(client, CODE, { title: 'X', owner: OWNER.name, ownerClient: OWNER.client, verifier: VERIFIER.name, verifierClient: VERIFIER.client, createdBy: 'Mod' });
     await submitTask(client, CODE, 'T-01', OWNER, FULL_EVIDENCE);
     await verifyTask(client, CODE, 'T-01', VERIFIER, 'rejected', 'needs rework');
+    // T-63: a rejected card is the one waiting for somebody to fix it, so it may
+    // change hands without a reopen. The state stays 'rejected' — the new owner
+    // still has to resubmit — and the change is on the record.
+    const { task } = await reassignTaskRoles(
+      client, CODE, 'T-01', { owner: 'Gemini', ownerClient: 'cc' }, MOD, Date.now(), MULTI_AGENTS,
+    );
+    expect(task).toMatchObject({ owner: 'Gemini', state: 'rejected' });
+    expect(task.roleHistory?.at(-1)).toMatchObject({ field: 'owner', from: OWNER.name, to: 'Gemini' });
+  });
+
+  it('locks a cancelled task against reassignment — it is history, not work', async () => {
+    installFakeRedis();
+    const client = createClient(ENV);
+    await createTask(client, CODE, { title: 'X', owner: OWNER.name, ownerClient: OWNER.client, verifier: VERIFIER.name, verifierClient: VERIFIER.client, createdBy: 'Mod' });
+    await cancelTask(client, CODE, 'T-01', MOD, 'duplicate');
     await expect(
       reassignTaskRoles(client, CODE, 'T-01', { owner: 'Gemini', ownerClient: 'cc' }, MOD, Date.now(), MULTI_AGENTS),
     ).rejects.toBeInstanceOf(TaskStateError);
@@ -1034,7 +1092,7 @@ describe('claimTask verifier-conflict guard (T-13 deadlock)', () => {
     expect(claimed.verifier).toBe(VERIFIER.name);
   });
 
-  it('rejects claiming a rejected terminal (host must reopen first)', async () => {
+  it('rejects claiming a rejected card without pointing at a host reopen', async () => {
     installFakeRedis();
     const client = createClient(ENV);
     const { task } = await createTask(client, CODE, {
@@ -1050,6 +1108,10 @@ describe('claimTask verifier-conflict guard (T-13 deadlock)', () => {
     await expect(
       claimTask(client, CODE, task.id, OWNER),
     ).rejects.toBeInstanceOf(TaskStateError);
+    // T-63: the message has to say what actually moves a rejected card — its
+    // owner's resubmit (or retry to another agent), not a host reopen.
+    const err = await claimTask(client, CODE, task.id, OWNER).catch(error => error as Error);
+    expect(err.message).toMatch(/submits it again/i);
 
     const board = (await getTaskBoard(client, CODE))!;
     expect(board.tasks.find(t => t.id === task.id)?.state).toBe('rejected');

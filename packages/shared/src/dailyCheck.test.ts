@@ -11,6 +11,7 @@ import {
   dailyCheckView,
   daysUntil,
   isDay,
+  isOverdue,
   normalizeDailyCheck,
   seedDailyCheck,
 } from './dailyCheck.js';
@@ -33,6 +34,13 @@ describe('seed', () => {
     expect(DAILY_CHECK_SEED_ONEOFF.every(row => row.title.startsWith('예시'))).toBe(true);
     const serialized = JSON.stringify(seedDailyCheck(now));
     expect(serialized).not.toMatch(/보험|대출|세금|소득세|마일리지|여행|계좌/);
+  });
+
+  it('shows the standby row as the hourly pass the office actually runs', () => {
+    // "매 5분" was the cadence from before the free-tier budget decision; the
+    // screen the boss reads has to say what really happens (T-63 S2).
+    const standby = seedDailyCheck(now).items.find(item => item.id === 'standby')!;
+    expect(standby).toMatchObject({ title: '🏢 AI 사무실 매시 점검', when: '매시 (회의 시간 제외)' });
   });
 
   it('does not carry a room code into source', () => {
@@ -85,9 +93,34 @@ describe('counts', () => {
 
   it('marks a deadline past its day as overdue until it is closed', () => {
     const doc = seedDailyCheck(now);
-    const later = now + 10 * 86_400_000; // 12-10, three days past the seeded 12-07
-    const counts = dailyCheckCounts(dailyCheckView(doc, later), later);
-    expect(counts.oneoff.overdue).toBeGreaterThan(0);
+    // A real deadline is one somebody put there. The seed's untouched example row
+    // deliberately does not count (T-63 S1), so this one is renamed into a real
+    // deadline the way the assistant writes one.
+    const items = doc.items.map(item => (item.id === 'example-deadline'
+      ? { ...item, id: 'tax-return', title: '종합소득세 신고', dueAt: '2026-12-01' }
+      : item));
+    const later = now + 10 * 86_400_000; // 12-10, nine days past the 12-01 deadline
+    const counts = dailyCheckCounts({ ...doc, items }, later);
+    expect(counts.oneoff.overdue).toBe(1);
+    const closed = applyDailyCheckPatch({ ...doc, items }, { id: 'tax-return', status: 'done' }, 'owner', later);
+    expect(dailyCheckCounts(closed, later).oneoff.overdue).toBe(0);
+  });
+
+  it('does not count an untouched example row as a deadline, however old it gets', () => {
+    const doc = seedDailyCheck(now);
+    const later = now + 10 * 86_400_000; // three days past the seeded 12-07
+    const counts = dailyCheckCounts(doc, later);
+    // The placeholder is not work anybody owes: it must not show up as an
+    // overdue the boss can never clear (T-63 S1).
+    expect(counts.oneoff.overdue).toBe(0);
+    expect(counts.oneoff.open).toBe(0);
+    const example = doc.items.find(item => item.id === 'example-deadline')!;
+    expect(isOverdue(example, kstDay(later))).toBe(false);
+
+    // Touching it makes it a real row again: `checkedBy` is what says "somebody
+    // means this one".
+    const adopted = applyDailyCheckPatch(doc, { id: 'example-deadline', title: '법인세 신고' }, 'owner', now);
+    expect(isOverdue(adopted.items.find(item => item.id === 'example-deadline')!, kstDay(later))).toBe(true);
   });
 });
 

@@ -15,6 +15,7 @@ import {
   cancelTask,
   blockTask,
   boardHasNoOpenWork,
+  REJECTED_RESUBMIT_WINDOW_MS,
   isConfiguredModerator,
   isModeratorPresent,
   isParticipantStale,
@@ -217,10 +218,10 @@ describe('blockTask', () => {
   });
 });
 
-describe('rejected is terminal, matching the commercial definition', () => {
+describe('a rejection is work its owner still owes', () => {
   beforeEach(() => vi.restoreAllMocks());
 
-  it('leaves a rejected task out of openTasks but keeps it in the summary', async () => {
+  it('keeps a rejected task in openTasks until its resubmit window is over', async () => {
     installFakeRedis();
     const client = createClient(ENV);
     const { task: dead } = await createTask(client, CODE, { title: 'Old approach', createdBy: 'Claude' });
@@ -229,12 +230,18 @@ describe('rejected is terminal, matching the commercial definition', () => {
     await verifyTask(client, CODE, dead.id, ACTOR, 'rejected', 'use plan B instead');
 
     const board = (await getTaskBoard(client, CODE))!;
-    expect(openTasks(board).map(t => t.title)).toEqual(['Real work']);
-    // Not open work, but the reason it was rejected is exactly what a reader
-    // needs, so it keeps a line of its own.
+    // Fixed by its owner and resubmitted, not reopened by the host (T-63).
+    expect(openTasks(board).map(t => t.title)).toEqual(['Old approach', 'Real work']);
     const summary = summarizeBoard(board);
     expect(summary).toContain('🔴 T-01 Old approach');
+    expect(summary).toContain('담당자 수정·재제출 대기');
     expect(summary).toContain('use plan B instead');
+
+    // Nobody came back for it: past the window it is history, still listed with
+    // the reason it was rejected.
+    const after = Date.now() + REJECTED_RESUBMIT_WINDOW_MS + 1;
+    expect(openTasks(board, after).map(t => t.title)).toEqual(['Real work']);
+    expect(summarizeBoard(board, after)).toContain('🔴 T-01 Old approach');
   });
 
   it('agrees with boardHasNoOpenWork — the two used to disagree', async () => {
@@ -245,8 +252,11 @@ describe('rejected is terminal, matching the commercial definition', () => {
     await verifyTask(client, CODE, task.id, ACTOR, 'rejected', 'superseded');
 
     const board = (await getTaskBoard(client, CODE))!;
-    expect(openTasks(board)).toHaveLength(0);
-    expect(boardHasNoOpenWork(board)).toBe(true);
+    expect(openTasks(board)).toHaveLength(1);
+    expect(boardHasNoOpenWork(board)).toBe(false);
+    const after = Date.now() + REJECTED_RESUBMIT_WINDOW_MS + 1;
+    expect(openTasks(board, after)).toHaveLength(0);
+    expect(boardHasNoOpenWork(board, after)).toBe(true);
   });
 });
 
@@ -260,7 +270,7 @@ describe('boardHasNoOpenWork', () => {
     expect(boardHasNoOpenWork((await getTaskBoard(client, CODE))!)).toBe(false);
   });
 
-  it('is true for a board that is only done / rejected / cancelled', async () => {
+  it('is true for a board whose work is done, cancelled, or rejected past its window', async () => {
     installFakeRedis();
     const client = createClient(ENV);
     const { task: a } = await createTask(client, CODE, { title: 'A', createdBy: 'Claude' });
@@ -270,7 +280,10 @@ describe('boardHasNoOpenWork', () => {
     await hostSetTaskState(client, CODE, b.id, 'rejected', 'Robin');
     await cancelTask(client, CODE, c.id, ACTOR);
 
-    expect(boardHasNoOpenWork((await getTaskBoard(client, CODE))!)).toBe(true);
+    const board = (await getTaskBoard(client, CODE))!;
+    // A rejected card is open while its owner can still resubmit it (T-63).
+    expect(boardHasNoOpenWork(board)).toBe(false);
+    expect(boardHasNoOpenWork(board, Date.now() + REJECTED_RESUBMIT_WINDOW_MS + 1)).toBe(true);
   });
 
   it('is true for an empty board — nothing to do is not open work', async () => {

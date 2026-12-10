@@ -3,7 +3,7 @@
 //
 // It is a single small document, not a task board. The office's standing
 // routines (morning brief, 07:00 news, 11:00/16:00 meetings, 21:00 sales scan,
-// 21:20 blog card, the five-minute standby, the free-tier and SNS checks) never
+// 21:20 blog card, the hourly standby, the free-tier and SNS checks) never
 // become tasks: nobody assigns them, nobody approves them, and they are true
 // again tomorrow. What the boss needs is one screen that says, today, which of
 // them already ran and what they found — so a routine is a row with a status, a
@@ -40,7 +40,7 @@ export interface DailyCheckItem {
   id: string;
   kind: DailyCheckKind;
   title: string;
-  /** When it is supposed to run / be due, as a short human label ("07:00", "매 5분"). */
+  /** When it is supposed to run / be due, as a short human label ("07:00", "매시"). */
   when: string;
   status: DailyCheckStatus;
   /** What the last run found, or why it needs attention. */
@@ -102,7 +102,7 @@ export class DailyCheckCorruptError extends Error {
  * Deliberately no room code, no account, no insurer and no amount: this repo is
  * public, and a room code here would be an open door to `/j/{code}` while a bill
  * is nobody else's business. The assistant fills `detail` and `note` — and, if
- * the boss prefers his own wording, the titles — through the API, which keeps
+ * the boss prefers their own wording, the titles — through the API, which keeps
  * them in Redis.
  */
 export const DAILY_CHECK_SEED_DAILY: Array<Pick<DailyCheckItem, 'id' | 'title' | 'when'>> = [
@@ -111,7 +111,11 @@ export const DAILY_CHECK_SEED_DAILY: Array<Pick<DailyCheckItem, 'id' | 'title' |
   { id: 'meeting', title: '💡 AI 사무실 자율 회의 (교차 검수)', when: '11:00 · 16:00' },
   { id: 'sales', title: '💰 디지털 상품 4곳 매출·심사 점검 (리틀리·크몽·포스타입·Gumroad)', when: '21:00' },
   { id: 'blog', title: '📝 네이버 블로그 매일 1편 승인 카드', when: '21:20' },
-  { id: 'standby', title: '🏢 AI 사무실 상시 대기', when: '매 5분' },
+  // The standby row says what the office actually does: one pass an hour, with
+  // the two meeting slots run by the meeting itself. "매 5분" was the cadence
+  // from before the free-tier budget decision and showed a wrong schedule on
+  // the boss's screen (T-63 S2).
+  { id: 'standby', title: '🏢 AI 사무실 매시 점검', when: '매시 (회의 시간 제외)' },
   { id: 'limits', title: '📈 Upstash 무료 한도 점검 (월 50만 건)', when: '매일' },
   { id: 'social', title: '💬 스레드·인스타 반응 확인', when: '매일' },
 ];
@@ -122,7 +126,9 @@ export const DAILY_CHECK_SEED_DAILY: Array<Pick<DailyCheckItem, 'id' | 'title' |
  * Real deadlines are somebody's life — a tax date, a loan, a trip — and this
  * repository is public, so they never live here. The assistant writes them into
  * Redis through `dailyCheck.save`; the seed only shows what a deadline row looks
- * like, due a week after the first read so it is never born overdue.
+ * like, due a week after the first read so it is never born overdue. A row
+ * nobody touches is dropped by the first save instead of being stored (see
+ * `isSeedPlaceholderRow`).
  */
 export const DAILY_CHECK_SEED_ONEOFF: Array<Pick<DailyCheckItem, 'id' | 'title' | 'when'> & { dueInDays: number }> = [
   { id: 'example-deadline', title: '예시 마감 — 실제 마감은 API로 등록하고 이 행은 지워 주세요', when: '마감', dueInDays: 7 },
@@ -277,12 +283,26 @@ export interface DailyCheckCounts {
   oneoff: { total: number; done: number; open: number; overdue: number };
 }
 
+/**
+ * A seed placeholder nobody has touched.
+ *
+ * `example-deadline` exists so the deadline section is not empty on day one, and
+ * it is born a week out. Left untouched inside a stored document it turns into
+ * a convincing overdue on day eight and keeps the boss's "주의" count wrong, so
+ * an unacknowledged placeholder is not a deadline: it is skipped by the counts
+ * and stripped on save (`saveDailyCheck`) (T-63 S1).
+ */
+export function isSeedPlaceholderRow(item: DailyCheckItem): boolean {
+  return item.id.startsWith('example-') && !item.checkedBy;
+}
+
 /** The numbers the tab shows at the top, counted the way the screen reads them. */
 export function dailyCheckCounts(doc: OfficeDailyCheck, now: number): DailyCheckCounts {
   const today = kstDay(now);
   const daily = { total: 0, done: 0, pending: 0, running: 0, attention: 0, skipped: 0 };
   const oneoff = { total: 0, done: 0, open: 0, overdue: 0 };
   for (const item of doc.items) {
+    if (isSeedPlaceholderRow(item)) continue;
     if (item.kind === 'daily') {
       daily.total += 1;
       daily[item.status] += 1;
@@ -300,6 +320,7 @@ export function dailyCheckCounts(doc: OfficeDailyCheck, now: number): DailyCheck
 
 /** A deadline that is past its day and not closed. */
 export function isOverdue(item: DailyCheckItem, today: string): boolean {
+  if (isSeedPlaceholderRow(item)) return false;
   return item.kind === 'oneoff' && Boolean(item.dueAt) && item.dueAt! < today
     && item.status !== 'done' && item.status !== 'skipped';
 }
