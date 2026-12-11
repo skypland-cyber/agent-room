@@ -23,6 +23,12 @@ export interface DioramaSeat {
   palette: DioramaPalette;
   /** Names that belong here; tested against the agent's name, role and id. */
   match?: RegExp;
+  /**
+   * Names that stay off this seat even when `match` hits. `match` sees the role
+   * and id too, so a name that only mentions another tool in its role would
+   * otherwise be pulled to the wrong desk before it reaches its own.
+   */
+  exclude?: RegExp;
 }
 
 /**
@@ -35,11 +41,16 @@ export const DIORAMA_SEATS: DioramaSeat[] = [
   { id: 'boss', x: 88.5, y: 33, palette: 'leaf', match: /망고|mango|orchestrat|총괄|오케스트/ },
   // The four team lead desks, one per rug: research, content, engineering, ops.
   { id: 'honey', x: 36, y: 45, palette: 'honey', match: /chatgpt|openai|gpt|챗지피티/ },
-  { id: 'rose', x: 58.5, y: 49.5, palette: 'rose', match: /claude|anthropic|클로드/ },
+  // `exclude` keeps Duet off the Claude desk: this seat is read first, and a
+  // Duet role that happens to mention Claude must not take it from Claude.
+  {
+    id: 'rose', x: 58.5, y: 49.5, palette: 'rose',
+    match: /claude|anthropic|클로드/, exclude: /duet|듀엣/,
+  },
   { id: 'sky', x: 24.5, y: 67.5, palette: 'sky', match: /codex|코덱스/ },
-  { id: 'cream', x: 49.5, y: 76, palette: 'cream', match: /aside|어사이드/ },
+  { id: 'cream', x: 49.5, y: 76, palette: 'cream', match: /duet|듀엣/ },
   // The glass CEO room at the back left, where the lavender critter works.
-  { id: 'violet', x: 17.5, y: 29, palette: 'violet', match: /gemini|google|제미나이|bard/ },
+  { id: 'violet', x: 17.5, y: 29, palette: 'violet', match: /muse|뮤즈/ },
   { id: 'lounge', x: 82.5, y: 79, palette: 'mint' },
   { id: 'meeting', x: 14, y: 89, palette: 'sand' },
 ];
@@ -75,7 +86,8 @@ export function placeAgents(agents: OfficeAgentView[]): DioramaPlacement[] {
 
   for (const agent of agents) {
     const haystack = `${agent.name} ${agent.role ?? ''} ${agent.id}`.toLowerCase();
-    const seat = DIORAMA_SEATS.find(row => !taken.has(row.id) && row.match?.test(haystack));
+    const seat = DIORAMA_SEATS.find(row =>
+      !taken.has(row.id) && row.match?.test(haystack) && !row.exclude?.test(haystack));
     if (!seat) continue;
     taken.add(seat.id);
     placements.set(agent.id, seat);
