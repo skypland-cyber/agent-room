@@ -90,7 +90,14 @@ export const NOTION_DB = {
   knowledge: { title: '🧠 지식 베이스', key: '키' },
 } as const;
 
-const AI_STAFF = ['망고', 'Codex', 'ChatGPT', 'Claude', 'Gemini', 'Aside'] as const;
+//
+// The roster is one list, exported so the sync (`staffName`, `담당 AI`, staff
+// seeding) and `knowledge_save`'s `작성` cannot drift from the option lists here.
+// Duet and Muse replaced Gemini and Aside when the office re-dressed its seats
+// (PR #52). A workspace that already holds rows keeps the old option names on
+// those rows: Notion adds a new option name on the first write that uses it and
+// never rewrites the values already stored, so history stays readable.
+export const AI_STAFF = ['망고', 'Codex', 'ChatGPT', 'Claude', 'Duet', 'Muse'] as const;
 const SALES_CHANNELS = ['크몽', '스마트스토어', '텀블벅', 'Gumroad', '직접 판매', '기타'] as const;
 
 export const NOTION_DATABASES: readonly NotionDbDef[] = [

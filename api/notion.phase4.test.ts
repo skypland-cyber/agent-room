@@ -194,6 +194,16 @@ describe('knowledge_save', () => {
     expect(historyAfter.split('\n')[1]).toContain('11,500원');
   });
 
+  it('records 작성 only for a name the current roster holds', async () => {
+    // Duet and Muse are the roster now (PR #52); the names they replaced are
+    // no longer written back onto a row.
+    await mcp('knowledge_save', { title: '좌석 교체', body: '3D 좌석을 Duet·Muse로 바꿨다.', name: 'Duet' });
+    await mcp('knowledge_save', { title: '옛 좌석', body: 'Gemini·Aside 좌석은 없앴다.', name: 'Gemini' });
+    const written = rows('knowledge').map(row =>
+      ((row.properties as Record<string, Record<string, unknown>>)['작성']?.select as { name?: string } | undefined)?.name);
+    expect(written).toEqual(['Duet', undefined]);
+  });
+
   it('keeps the same title in two projects apart', async () => {
     await mcp('knowledge_save', { title: '수수료 규칙', body: '크몽 20%', project: 'AI 사무실' });
     const other = await mcp('knowledge_save', { title: '수수료 규칙', body: '스마트스토어 3.63%', project: '프라임기프트' });

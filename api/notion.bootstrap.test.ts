@@ -160,6 +160,16 @@ describe('notion bootstrap', () => {
     }
     expect(cache.databases.knowledge.properties['키']).toBeTruthy();
     expect(body.properties).toBeGreaterThan(100);
+
+    // The roster the option lists are born with is the one the seats wear now:
+    // Duet and Muse replaced Gemini and Aside (PR #52). A fresh workspace must
+    // not offer the retired names.
+    const projectProps = notion.dataSourceById(projects.dataSourceId)!.properties;
+    expect(projectProps.get('담당 AI')?.options).toEqual(['망고', 'Codex', 'ChatGPT', 'Claude', 'Duet', 'Muse']);
+    const knowledgeProps = notion.dataSourceById(notion.databaseByTitle('🧠 지식 베이스')!.dataSourceId)!.properties;
+    expect(knowledgeProps.get('작성')?.options).toEqual(['owner', '망고', 'Codex', 'ChatGPT', 'Claude', 'Duet', 'Muse']);
+    expect(knowledgeProps.get('작성')?.options).not.toContain('Gemini');
+    expect(knowledgeProps.get('작성')?.options).not.toContain('Aside');
   });
 
   it('seeds no rows and explains itself on the root page', async () => {
