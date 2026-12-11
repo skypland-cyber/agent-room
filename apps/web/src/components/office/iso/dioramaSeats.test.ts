@@ -21,16 +21,35 @@ describe('diorama seats', () => {
       agent('ag_2', 'ChatGPT'),
       agent('ag_3', 'Claude'),
       agent('ag_4', 'Codex'),
-      agent('ag_5', 'Gemini'),
-      agent('ag_6', 'Aside'),
+      agent('ag_5', 'Duet'),
+      agent('ag_6', 'Muse'),
     ]);
     expect(rows.map(row => [row.agent.name, row.seat.id])).toEqual([
       ['망고', 'boss'],
       ['ChatGPT', 'honey'],
       ['Claude', 'rose'],
       ['Codex', 'sky'],
-      ['Gemini', 'violet'],
-      ['Aside', 'cream'],
+      ['Duet', 'cream'],
+      ['Muse', 'violet'],
+    ]);
+  });
+
+  it('keeps a Duet role that mentions Claude on the Duet desk', () => {
+    const rows = placeAgents([
+      agent('ag_1', 'Claude'),
+      agent('ag_2', 'Duet', 'Claude·Gemini 협업 담당'),
+    ]);
+    expect(rows.map(row => [row.agent.name, row.seat.id])).toEqual([
+      ['Claude', 'rose'],
+      ['Duet', 'cream'],
+    ]);
+  });
+
+  it('seats Duet and Muse by their Korean names too', () => {
+    const rows = placeAgents([agent('ag_1', '듀엣'), agent('ag_2', '뮤즈')]);
+    expect(rows.map(row => [row.agent.name, row.seat.id])).toEqual([
+      ['듀엣', 'cream'],
+      ['뮤즈', 'violet'],
     ]);
   });
 
