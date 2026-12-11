@@ -29,7 +29,7 @@ import { listProjects } from '@agent-room/upstash-client';
 import { notionConfig, NotionError, type NotionClient, type NotionPage } from './client.js';
 import { pageCacheKey, deleteCache } from './cache.js';
 import { readKnowledgeRow, type KnowledgeIdentity, type KnowledgeRow } from './search.js';
-import type { NotionDbCache, NotionSchemaCache } from './schema.js';
+import { AI_STAFF, type NotionDbCache, type NotionSchemaCache } from './schema.js';
 import { readLink, saveLink } from './mapping.js';
 import {
   KNOWLEDGE_BODY_MAX,
@@ -485,7 +485,7 @@ export async function saveKnowledge(ctx: SaveContext, args: SaveArgs): Promise<S
 function thisAuthor(identity: KnowledgeIdentity): string | undefined {
   const name = identity.name?.trim();
   if (!name) return undefined;
-  const known = ['owner', '망고', 'Codex', 'ChatGPT', 'Claude', 'Gemini', 'Aside'];
+  const known = ['owner', ...AI_STAFF];
   return known.find(entry => entry.toLowerCase() === name.toLowerCase());
 }
 

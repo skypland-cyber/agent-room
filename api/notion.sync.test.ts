@@ -25,6 +25,7 @@ import {
   taskStatusLine,
   tagLines,
   deliverableKind,
+  staffName,
   writeRow,
 } from './_notion/sync.js';
 import { enqueueOutbox, outboxDepth } from './_notion/outbox.js';
@@ -388,6 +389,16 @@ describe('notion sync — projects', () => {
       .map(piece => piece.text?.content ?? '').join('');
     expect(keywords).toContain('크몽');
   });
+
+  it('keeps only the current roster in 담당 AI', async () => {
+    const project: OfficeProject = await createProject(store, { name: 'AI 사무실' }, 'owner', Date.now());
+    // A project that still lists a retired agent must not mint the old option
+    // again; Duet and Muse are the two the seats carry now.
+    await sync({ kind: 'project.upsert', project, agentNames: ['Duet', 'Muse', 'Gemini', 'Aside', '망고'] });
+    const properties = (notion.rows.get(schemaId('projects')) ?? [])[0]!.properties as Record<string, Record<string, unknown>>;
+    const assigned = ((properties['담당 AI']?.multi_select ?? []) as Array<{ name?: string }>).map(option => option.name);
+    expect(assigned).toEqual(['Duet', 'Muse', '망고']);
+  });
 });
 
 // ─── Staff manuals: the human's words survive ─────────────────────────────
@@ -428,6 +439,14 @@ describe('notion sync — staff manual conflict rules', () => {
   it('seeds the six AI staff when the roster is empty', async () => {
     await sync({ kind: 'staff.seed' });
     expect(rowCount('staff')).toBe(6);
+    // The seeded roster is the current one — the seats Duet and Muse took over
+    // from Gemini and Aside (PR #52).
+    const seeded = (notion.rows.get(schemaId('staff')) ?? []).map(row =>
+      ((((row.properties as Record<string, unknown>)['직원'] as { title?: Array<{ text?: { content?: string } }> })
+        ?.title ?? [])[0]?.text?.content ?? ''));
+    expect(seeded.sort()).toEqual(['ChatGPT', 'Claude', 'Codex', 'Duet', 'Muse', '망고'].sort());
+    expect(seeded).not.toContain('Gemini');
+    expect(seeded).not.toContain('Aside');
     const { result } = await sync({ kind: 'staff.seed' });
     expect(result?.ok).toBe(true);
     expect(rowCount('staff')).toBe(6);
@@ -620,6 +639,16 @@ describe('notion sync — pure helpers', () => {
     expect(deliverableKind('application/zip', 'a.zip')).toBe('압축');
     expect(deliverableKind('text/markdown', 'a.md')).toBe('문서');
     expect(deliverableKind('application/octet-stream', 'a.bin')).toBe('기타');
+  });
+
+  it('maps a producer onto the current roster only', () => {
+    expect(staffName('Duet')).toBe('Duet');
+    expect(staffName('Duet (2)')).toBe('Duet');
+    expect(staffName('muse')).toBe('Muse');
+    expect(staffName('망고 (총괄 매니저)')).toBe('망고');
+    // Replaced seats (PR #52): a historical producer name is not written back.
+    expect(staffName('Gemini')).toBeUndefined();
+    expect(staffName('Aside')).toBeUndefined();
   });
 
   it('adds a row through writeRow without inventing select options', async () => {

@@ -51,7 +51,7 @@ import {
   type NotionSyncMode,
 } from './client.js';
 import { MANUALS_CACHE_KEY, deleteCache, pageCacheKey } from './cache.js';
-import { loadNotionSchema, NOTION_DATABASE_BY_KEY, type NotionDbCache, type NotionDbKey, type NotionSchemaCache } from './schema.js';
+import { AI_STAFF, loadNotionSchema, NOTION_DATABASE_BY_KEY, type NotionDbCache, type NotionDbKey, type NotionSchemaCache } from './schema.js';
 import {
   findPageByKeyProperty,
   payloadHash,
@@ -89,7 +89,8 @@ export const INLINE_BUDGET_MS = 1_500;
 /** Calls one event may spend: a key lookup, a create, and a little slack. */
 export const SYNC_CALL_BUDGET = 5;
 
-const AI_STAFF_DEFAULTS = ['망고', 'Codex', 'ChatGPT', 'Claude', 'Gemini', 'Aside'] as const;
+/** The roster, as a plain string list: the schema's option tuple is the source. */
+const STAFF_NAMES: readonly string[] = AI_STAFF;
 
 // ─── Events ───────────────────────────────────────────────────────────────
 
@@ -337,7 +338,7 @@ export function deliverableKind(mime: string, name: string): string {
 export function staffName(value: unknown): string | undefined {
   const text = clipText(value, 60).trim();
   if (!text) return undefined;
-  const known = ['owner', ...AI_STAFF_DEFAULTS];
+  const known = ['owner', ...STAFF_NAMES];
   const exact = known.find(name => name.toLowerCase() === text.toLowerCase());
   if (exact) return exact;
   const partial = known.find(name => name !== 'owner' && text.toLowerCase().includes(name.toLowerCase()));
@@ -689,7 +690,7 @@ async function writeProject(ctx: SyncContext, project: OfficeProject, agentNames
   const properties = compact({
     '상태': selectPayload('projects', '상태', project.status === 'archived' ? '보관' : '진행 중'),
     '한 줄 설명': richTextPayload(project.description, 1_900),
-    '담당 AI': multiSelectPayload((names ?? []).filter(name => ['망고', 'Codex', 'ChatGPT', 'Claude', 'Gemini', 'Aside'].includes(name))),
+    '담당 AI': multiSelectPayload((names ?? []).filter(name => STAFF_NAMES.includes(name))),
     '최근 활동': datePayload(project.updatedAt),
     '동기화': datePayload(ctx.now),
   });
@@ -810,7 +811,7 @@ async function seedStaff(ctx: SyncContext, agents?: OfficeAgent[]): Promise<Writ
   const roster = agents ?? await listAgents(ctx.store).catch(() => [] as OfficeAgent[]);
   if (roster.length === 0) {
     const results: WriteRowResult[] = [];
-    for (const name of AI_STAFF_DEFAULTS) {
+    for (const name of STAFF_NAMES) {
       results.push(await writeRow({
         store: ctx.store,
         client: ctx.client,
