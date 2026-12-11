@@ -13,6 +13,7 @@ export * from './taskInbox.js';
 export * from './agentContext.js';
 export * from './mentions.js';
 export * from './security.js';
+export * from './pii.js';
 export * from './participantNames.js';
 export * from './agentJoinPrompt.js';
 export * from './taskExecution.js';

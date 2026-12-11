@@ -12,7 +12,7 @@
 // pixels for an image — so an agent can answer a question about a screenshot
 // without the user describing it.
 
-import type { VaultFile, VaultFileKind } from '@agent-room/shared';
+import type { VaultFile, VaultFileKind, PiiWarning } from '@agent-room/shared';
 import {
   VAULT_MCP_INLINE_MAX_BYTES,
   VAULT_READ_DEFAULT_CHARS,
@@ -39,6 +39,7 @@ import { createRemoteRoomClient, type RemoteRoomClient } from './_mcpRoomClient.
 import { blobStoreFailed, createBlobStore } from './_blobStore.js';
 import { siteUrl } from './_siteUrl.js';
 import { canDeleteFile } from './_fileAccess.js';
+import { piiGuard } from './_piiGuard.js';
 import { syncEvent } from './_notion/sync.js';
 import {
   VaultRequestError,
@@ -67,6 +68,37 @@ function result(value: unknown, extra: McpContent[] = []): VaultToolResult {
 
 function fail(error: string, hint: string): VaultToolResult {
   return { ...result({ error, hint }), isError: true };
+}
+
+/** Refusal shape for PII_GUARD_MODE=block: nothing was stored. */
+function piiBlocked(warning: PiiWarning): VaultToolResult {
+  return { ...result({ error: 'pii_blocked', hint: warning.hint, pii_warning: warning }), isError: true };
+}
+
+/**
+ * The text a vault tool is about to store, for the PII scan. Inline `text` is
+ * the common path; a base64 body is decoded only when it is text-like, and
+ * only up to a bounded prefix — a 200 MB archive is an artifact, not a
+ * document to scan, and decoding it to look is not worth the memory.
+ */
+const PII_SCAN_MAX_CHARS = 1_400_000;
+
+function textForScan(args: Record<string, unknown>, fileName: string): string | undefined {
+  const body = text(args.text);
+  if (body) return body;
+  const raw = text(args.contentBase64).trim();
+  if (!raw) return undefined;
+  const payload = raw.startsWith('data:') ? raw.slice(raw.indexOf(',') + 1) : raw;
+  const mime = text(args.mime) || guessMime(fileName);
+  if (!/^text\//i.test(mime) && !/(json|csv|markdown|xml|yaml)/i.test(mime)) return undefined;
+  const bounded = payload.length > PII_SCAN_MAX_CHARS
+    ? payload.slice(0, PII_SCAN_MAX_CHARS - (PII_SCAN_MAX_CHARS % 4))
+    : payload;
+  try {
+    return Buffer.from(bounded, 'base64').toString('utf8');
+  } catch {
+    return undefined;
+  }
 }
 
 /** The row an agent gets for a file: enough to choose, no text blob. */
@@ -205,6 +237,11 @@ export async function runVaultTool(
           + 'Upload it over HTTP with the seat key: curl -H "Authorization: Bearer $SEAT_KEY" -F "roomCode=..." -F "kind=deliverable" -F "file=@path" '
           + `${siteUrl()}/api/files`);
       }
+      // A deliverable is the artifact that outlives the room, so the same scan
+      // that guards task evidence runs here before the bytes are written.
+      const pii = piiGuard([['fileName', name], ['description', args.description],
+        ['content', textForScan(args, name)]]);
+      if (pii?.blocked) return piiBlocked(pii.blocked);
       const blob = createBlobStore();
       if (blobStoreFailed(blob)) return fail('storage_unavailable', blob.message);
       try {
@@ -230,6 +267,7 @@ export async function runVaultTool(
         return result({
           file: row(file),
           downloadUrl: vaultDownloadUrl(file),
+          ...(pii?.warning ? { pii_warning: pii.warning } : {}),
           hint: kind === 'deliverable'
             ? 'Registered in the deliverables vault. It survives the meeting; a later revision of the same work is action "update" with this fileId.'
             : 'Stored in the materials vault for this room.',
@@ -249,6 +287,9 @@ export async function runVaultTool(
       if (!bytes && !args.description && !args.tags && !args.taskId && !args.folderId) {
         return fail('bad_request', 'update needs new content (text/contentBase64) or a metadata change (description, tags, taskId, folderId).');
       }
+      const pii = piiGuard([['fileName', text(args.fileName)], ['description', args.description],
+        ['note', args.note], ['content', bytes ? textForScan(args, current.name) : undefined]]);
+      if (pii?.blocked) return piiBlocked(pii.blocked);
       try {
         if (bytes) {
           if (bytes.length > VAULT_MCP_INLINE_MAX_BYTES) {
@@ -271,6 +312,7 @@ export async function runVaultTool(
           return result({
             file: row(revised.file),
             downloadUrl: vaultDownloadUrl(revised.file),
+            ...(pii?.warning ? { pii_warning: pii.warning } : {}),
             hint: `${vaultVersionLabel(revised.file.version)} registered; earlier versions stay in the history.`,
           });
         }
@@ -281,7 +323,7 @@ export async function runVaultTool(
           ...(typeof args.folderId === 'string' ? { folderId: args.folderId } : {}),
         }));
         if (updated && typeof args.taskId === 'string') await attachVaultFileToTask(client.store, updated.kind, code, fileId, args.taskId || undefined);
-        return result({ file: updated ? row(updated) : null });
+        return result({ file: updated ? row(updated) : null, ...(pii?.warning ? { pii_warning: pii.warning } : {}) });
       } catch (error) {
         if (error instanceof VaultRequestError) return fail(error.code, error.message);
         throw error;

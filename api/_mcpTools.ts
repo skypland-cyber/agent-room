@@ -85,6 +85,7 @@ import {
   type HttpHarness,
 } from './_mcpHarness.js';
 import { runVaultTool, taskVaultFiles } from './_vaultTools.js';
+import { piiGuard } from './_piiGuard.js';
 import { announceTaskFiles, findVaultFile } from './_vault.js';
 import { attachVaultFileToTask, listVaultFiles, setTaskFiles } from '@agent-room/upstash-client';
 
@@ -2539,10 +2540,13 @@ async function dispatch(
           if (a.title === undefined && a.dod === undefined && a.requirements === undefined) {
             return ok({ error: 'bad_request', hint: 'update requires title, dod or the full requirements object.' });
           }
+          const pii = piiGuard([['title', a.title], ['dod', a.dod], ['requirements', a.requirements ? JSON.stringify(a.requirements) : undefined]]);
+          if (pii?.blocked) return ok({ error: 'pii_blocked', hint: pii.blocked.hint, pii_warning: pii.blocked });
           const body = await client.post<{ board: TaskBoard; task: Task }>({ action: 'taskUpdate', code: a.code, id: a.id, requesterName: a.name,
             ...(a.title !== undefined ? { title: a.title } : {}), ...(a.dod !== undefined ? { dod: a.dod } : {}),
             ...(a.requirements !== undefined ? { requirements: a.requirements } : {}) });
-          return ok({ task: body.task, ...boardReply(body.board, a.includeBoard === true) });
+          return ok({ task: body.task, ...boardReply(body.board, a.includeBoard === true),
+            ...(pii?.warning ? { pii_warning: pii.warning } : {}) });
         }
         case 'pause':
         case 'unpause': {
@@ -2637,6 +2641,8 @@ async function dispatch(
         case 'create': {
           const err = requireFields(a, ['name', 'title']);
           if (err) return ok({ error: 'bad_request', hint: err });
+          const pii = piiGuard([['title', a.title], ['dod', a.dod], ['requirements', a.requirements ? JSON.stringify(a.requirements) : undefined]]);
+          if (pii?.blocked) return ok({ error: 'pii_blocked', hint: pii.blocked.hint, pii_warning: pii.blocked });
           // Office capacity: an agent the boss registered with a daily limit
           // cannot be handed a new task once that limit is used up. Names the
           // office does not know pass straight through.
@@ -2667,6 +2673,7 @@ async function dispatch(
             ...(body.task.state === 'pending_approval'
               ? { needsApproval: { taskId: body.task.id, instruction: 'Waiting for the boss. Do not start this task; listen for the board to change.' } }
               : {}),
+            ...(pii?.warning ? { pii_warning: pii.warning } : {}),
           });
         }
         case 'claim': {
@@ -2703,6 +2710,13 @@ async function dispatch(
         case 'submit': {
           const err = requireFields(a, ['name', 'id', 'fileListing', 'fileExcerpt']);
           if (err) return ok({ error: 'bad_request', hint: err });
+          // Evidence is the part of the board that gets exported and re-read
+          // years later, so it is the first place to look for a real phone
+          // number or email. Warn (or refuse, with PII_GUARD_MODE=block) before
+          // anything is written; the warning never carries the value.
+          const pii = piiGuard([['fileListing', a.fileListing], ['fileExcerpt', a.fileExcerpt],
+            ['runOutput', a.runOutput], ['checks', a.checks]]);
+          if (pii?.blocked) return ok({ error: 'pii_blocked', hint: pii.blocked.hint, pii_warning: pii.blocked });
           const ran = typeof a.runOutput === 'string' && a.runOutput.trim() !== '';
           const coded = typeof a.exitCode === 'number' && Number.isFinite(a.exitCode);
           if (ran !== coded) {
@@ -2773,6 +2787,7 @@ async function dispatch(
             ...(taskFiles.length > 0 ? { files: taskFiles.map(file => ({ id: file.id, kind: file.kind, name: file.name, version: `v${file.version}` })) } : {}),
             taskStateUpdated: body.task.state === 'awaiting_review',
             submittedForReview: body.task.state === 'awaiting_review',
+            ...(pii?.warning ? { pii_warning: pii.warning } : {}),
             ...(nextOwned ? {
               workNext: {
                 required: true,
@@ -2796,6 +2811,8 @@ async function dispatch(
         case 'verify': {
           const err = requireFields(a, ['name', 'id', 'verdict']);
           if (err) return ok({ error: 'bad_request', hint: err });
+          const pii = piiGuard([['note', a.note]]);
+          if (pii?.blocked) return ok({ error: 'pii_blocked', hint: pii.blocked.hint, pii_warning: pii.blocked });
           const body = await client.post<{ board: TaskBoard; task: Task }>({
             action: 'taskVerify', code: a.code, id: a.id, name: a.name, client: 'cc', verdict: a.verdict, note: a.note, ...proof,
           });
@@ -2822,6 +2839,7 @@ async function dispatch(
           return ok({
             task: body.task,
             ...boardReply(body.board, a.includeBoard === true),
+            ...(pii?.warning ? { pii_warning: pii.warning } : {}),
             ...(verifiedFiles.length > 0 ? { files: verifiedFiles.map(file => ({ id: file.id, kind: file.kind, name: file.name, version: `v${file.version}` })) } : {}),
             ...(a.verdict === 'done' && body.task.files?.deliverables?.length === undefined && verifiedFiles.every(file => file.kind !== 'deliverable')
               ? { gap: 'This task is done with no deliverable attached to it. If the work produced a file, register it with room_deliverable upload and link it — a done task that points at nothing cannot be re-checked later.' }
