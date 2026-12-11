@@ -76,6 +76,12 @@ export function recordTaskTimeline(previous: Task | undefined, next: Task, versi
   if (next.verdict && !same(next.verdict, previous?.verdict)) add('review_verdict', next.verdict.at,
     { source: 'participant_report', actor: next.verdict.by, to: next.verdict.verdict, detail: next.verdict.note,
       attemptId: next.submittedAttemptId });
+  for (const redaction of (next.redactions ?? []).slice(previous?.redactions?.length ?? 0)) {
+    // Field names and counts only — the timeline is exported, so it must never
+    // carry the text that was removed.
+    add('evidence_redacted', redaction.at, { actor: redaction.by, scope: 'owner',
+      reason: redaction.reason, detail: `fields: ${redaction.fields.join(', ')} (${redaction.mode})` });
+  }
   if (!events.length) return next;
   let task = next;
   if (previous && !previous.timeline?.length && !previous.timelineDropped) {

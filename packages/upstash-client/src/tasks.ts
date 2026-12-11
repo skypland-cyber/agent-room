@@ -14,16 +14,18 @@
 //   - verifyTask is the ONLY way to reach 'done' / 'rejected', and it rejects
 //     (NotVerifierError) anyone who is not the task's designated verifier — and
 //     always rejects the owner verifying their own task (OwnerCannotVerifyError).
-import type { ClientKind, Room, SubTask, Task, TaskBoard, TaskEvidence, TaskRoleChange, TaskState, TaskWaitReason } from '@agent-room/shared';
+import type { ClientKind, Room, SubTask, Task, TaskBoard, TaskEvidence, TaskEvidenceField, TaskRedaction, TaskRoleChange, TaskState, TaskWaitReason } from '@agent-room/shared';
 import {
   ROOM_TTL_SECONDS,
   TASK_BLOCK_DEMOTE_THRESHOLD,
   activeTaskLease,
   capabilityGaps,
   currentCapabilities,
+  maskPiiText,
   normalizeTaskRequirements,
   participantMemberId,
   recordTaskTimeline,
+  scanPiiText,
   taskLeaseTtl,
 } from '@agent-room/shared';
 import type { UpstashClient } from './client.js';
@@ -1549,6 +1551,133 @@ export async function hostSetTaskState(
     return { ...replaceTask(current, updated), lastProgressAt: now };
   });
   return { board, task: findTask(board, id) };
+}
+
+export type TaskEvidenceRedaction = {
+  field: TaskEvidenceField;
+  changed: boolean;
+  charsBefore: number;
+  charsAfter: number;
+  /** PII types the scan found in the field BEFORE the rewrite (labels only). */
+  types: string[];
+};
+
+export interface RedactTaskEvidenceInput {
+  /** Fields to clean. Only the ones present as text are touched. */
+  fields: TaskEvidenceField[];
+  /**
+   * Explicit text to write in place of each named field. Omitted means "mask
+   * whatever the PII scan recognises" — which does nothing to a value the
+   * patterns do not know (a leftover grep pattern like `이름|이메일|010-`), so
+   * the caller may pass a placeholder instead.
+   */
+  replacement?: string;
+  reason?: string;
+  actor: { name: string; client?: ClientKind };
+  now?: number;
+}
+
+export interface RedactTaskEvidenceResult {
+  board: TaskBoard;
+  task: Task;
+  fields: TaskEvidenceRedaction[];
+}
+
+const MAX_TASK_REDACTIONS = 20;
+const MAX_REDACTION_REASON = 500;
+const MAX_REDACTION_PLACEHOLDER = 500;
+
+/**
+ * Host-only cleanup of submitted evidence.
+ *
+ * This is the one recorded exception to "done cards are frozen": an audit that
+ * found personal information in a card's evidence has to be able to take it out,
+ * and the freeze exists to stop agents from rewriting their own delivery, not to
+ * make a leak permanent. Because it is an exception, it is deliberately narrow:
+ *   - only the four evidence text fields can be reached (not title, dod, notes);
+ *   - the verifier's verdict and the submission itself are untouched;
+ *   - a `redactions` entry records who, when, which fields, how and why — and
+ *     never the text that was removed, so the audit cannot become the new copy;
+ *   - a replacement that itself carries personal information is refused.
+ *
+ * The caller MUST have authenticated the host (hostKey) — this function only
+ * enforces the shape of the change.
+ */
+export async function redactTaskEvidence(
+  client: UpstashClient,
+  code: string,
+  id: string,
+  input: RedactTaskEvidenceInput,
+): Promise<RedactTaskEvidenceResult> {
+  const now = input.now ?? Date.now();
+  const fields = [...new Set(input.fields)];
+  if (fields.length === 0) throw new TaskStateError('Name at least one evidence field to redact (fileListing, fileExcerpt, runOutput, checks).');
+  const replacement = input.replacement?.slice(0, MAX_REDACTION_PLACEHOLDER);
+  if (replacement !== undefined && scanPiiText(replacement).detected) {
+    throw new TaskStateError('The replacement text itself contains what looks like personal information. Use a placeholder such as [삭제됨].');
+  }
+  let outcome: TaskEvidenceRedaction[] = [];
+  let touched = false;
+  const board = await casTaskBoard(client, code, (current) => {
+    const task = findTask(current, id);
+    const evidence = task.evidence;
+    if (!evidence) throw new TaskStateError(`Task ${id} has no submitted evidence — nothing to redact.`);
+    const record = evidence as unknown as Record<string, unknown>;
+    const results: TaskEvidenceRedaction[] = [];
+    const nextEvidence: Record<string, unknown> = { ...record };
+    const changedFields: TaskEvidenceField[] = [];
+    let hits = 0;
+    const types = new Set<string>();
+    for (const field of fields) {
+      const before = record[field];
+      if (typeof before !== 'string' || before.length === 0) {
+        results.push({ field, changed: false, charsBefore: 0, charsAfter: 0, types: [] });
+        continue;
+      }
+      const scan = scanPiiText(before);
+      const after = replacement !== undefined ? replacement : maskPiiText(before);
+      if (after === before) {
+        results.push({ field, changed: false, charsBefore: before.length, charsAfter: before.length, types: scan.types });
+        continue;
+      }
+      nextEvidence[field] = after;
+      changedFields.push(field);
+      hits += scan.total;
+      for (const type of scan.types) types.add(type);
+      results.push({ field, changed: true, charsBefore: before.length, charsAfter: after.length, types: scan.types });
+    }
+    outcome = results;
+    if (changedFields.length === 0) return current;
+    touched = true;
+    const entry: TaskRedaction = {
+      at: now,
+      by: input.actor.name,
+      ...(input.actor.client ? { byClient: input.actor.client } : {}),
+      fields: changedFields,
+      mode: replacement !== undefined ? 'replace' : 'mask',
+      ...(replacement !== undefined ? { placeholder: replacement } : {}),
+      ...(hits > 0 ? { hits } : {}),
+      ...(types.size > 0 ? { types: [...types] } : {}),
+      ...(input.reason ? { reason: input.reason.slice(0, MAX_REDACTION_REASON) } : {}),
+    };
+    const redactions = [...(task.redactions ?? []), entry].slice(-MAX_TASK_REDACTIONS);
+    const updated: Task = {
+      ...task,
+      evidence: nextEvidence as unknown as TaskEvidence,
+      redactions,
+      updatedAt: now,
+    };
+    return replaceTask(current, updated);
+  });
+  if (!touched) {
+    const names = outcome.filter(row => row.charsBefore > 0).map(row => row.field);
+    throw new TaskStateError(
+      names.length > 0
+        ? `Nothing changed in ${names.join(', ')}: the PII patterns did not match, so pass "replacement" with the placeholder to write.`
+        : 'None of the named fields holds text on this card.',
+    );
+  }
+  return { board, task: findTask(board, id), fields: outcome };
 }
 
 function nextSubtaskId(task: Task): string {

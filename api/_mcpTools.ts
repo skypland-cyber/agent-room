@@ -59,8 +59,8 @@ import {
   linkRecoveryNote,
   linkRecoverySentence,
 } from '@agent-room/shared';
-import type { ClientKind, LinkRecoveryNote, Message, OfficeConnectionMode, Participant, Room, TaskBoard, Task, TaskInbox } from '@agent-room/shared';
-import { appendAuditSafe, auditEntry, buildRoomRetro, findAgentForRoomName, isConfiguredModerator, recordAgentHeartbeat, registerOfficeRoom } from '@agent-room/upstash-client';
+import type { ClientKind, LinkRecoveryNote, Message, OfficeConnectionMode, Participant, Room, TaskBoard, Task, TaskEvidenceField, TaskInbox } from '@agent-room/shared';
+import { appendAuditSafe, auditEntry, buildRoomRetro, findAgentForRoomName, isConfiguredModerator, recordAgentHeartbeat, registerOfficeRoom, redactTaskEvidence, TaskNotFoundError, TaskStateError } from '@agent-room/upstash-client';
 import type { TaskBoard as RetroBoard } from '@agent-room/shared';
 import {
   appendMessage,
@@ -106,6 +106,9 @@ export type WakeOn = 'any' | 'addressed';
 
 const LISTEN_DEFAULT_MS = 40_000;
 const LISTEN_MAX_MS = 240_000;
+
+/** The only fields a host cleanup may reach on a card. */
+const EVIDENCE_FIELDS: TaskEvidenceField[] = ['fileListing', 'fileExcerpt', 'runOutput', 'checks'];
 
 // Closing a room whose work is done needs a clock, and a serverless deployment
 // has none: the listen loop is the most frequent request this server gets, so
@@ -1319,19 +1322,23 @@ export const FULL_TOOLS: ToolDef[] = [
   {
     name: 'room_admin',
     description:
-      'Host controls (require the hostKey from room_create). reactivate → revive an ended room. set_mode → switch reply mode: open (anyone speaks), sequential (lead answers, others supplement in order; optional leadAgentName), moderator (moderatorAgentName routes work — required). invoke → grant targetName a one-shot speaking slot; the room\'s Moderator may call this WITHOUT a hostKey to assign work. skip → force-skip the current speaker.',
+      'Host controls (require the hostKey from room_create). reactivate → revive an ended room. set_mode → switch reply mode: open (anyone speaks), sequential (lead answers, others supplement in order; optional leadAgentName), moderator (moderatorAgentName routes work — required). invoke → grant targetName a one-shot speaking slot; the room\'s Moderator may call this WITHOUT a hostKey to assign work. skip → force-skip the current speaker. redact_evidence → clean personal information out of a card\'s evidence (the one recorded exception to a done card being frozen) and leave an audit entry.',
     inputSchema: {
       type: 'object',
       required: ['code', 'name', 'action'],
       properties: {
         code: CODE_PROP,
         name: { type: 'string', description: 'Caller display name' },
-        action: { type: 'string', enum: ['reactivate', 'set_mode', 'invoke', 'skip'], description: 'What to do' },
+        action: { type: 'string', enum: ['reactivate', 'set_mode', 'invoke', 'skip', 'redact_evidence'], description: 'What to do' },
         hostKey: { type: 'string', description: 'Host key from room_create' },
         mode: { type: 'string', enum: ['open', 'sequential', 'moderator'], description: 'set_mode: target reply mode' },
         leadAgentName: { type: 'string', description: 'set_mode sequential: lead agent (optional; defaults to first agent)' },
         moderatorAgentName: { type: 'string', description: 'set_mode moderator: moderator agent (required)' },
         targetName: { type: 'string', description: 'invoke: agent to grant the one-shot slot to' },
+        taskId: { type: 'string', description: 'redact_evidence: the card whose evidence to clean (T-07); "id" is accepted too' },
+        fields: { type: 'array', items: { type: 'string', enum: ['fileListing', 'fileExcerpt', 'runOutput', 'checks'] }, description: 'redact_evidence: which evidence fields to rewrite (default: runOutput)' },
+        replacement: { type: 'string', description: 'redact_evidence: exact text to write instead (a placeholder such as [삭제됨]). Omitted = mask whatever the PII scan recognises; a field it does not recognise needs this' },
+        reason: { type: 'string', description: 'redact_evidence: why the cleanup happened — kept in the audit entry' },
       },
     },
   },
@@ -1351,17 +1358,18 @@ export const FULL_TOOLS: ToolDef[] = [
     name: 'room_files',
     description:
       [
-        'The room\'s MATERIALS vault: files people put here for the work — spreadsheets, PDFs, Word files, images, archives, code dumps. One tool, actions: list · search · read · upload · update · link · delete · folders · create_folder · delete_folder · usage.',
+        'The room\'s MATERIALS vault: files people put here for the work — spreadsheets, PDFs, Word files, images, archives, code dumps. One tool, actions: list · search · read · upload · update · link · delete · delete_version · folders · create_folder · delete_folder · usage.',
         'READ THE FILE, NOT THE PREVIEW. list/search give you name, size, tags, task link and whether text is stored. read returns that text in slices (offset/limit + nextOffset) — enough to quote a figure, check a clause, or summarize a document. For a PDF/DOCX/XLSX the text is extracted on upload; for an image you get the actual picture as image content; for anything else you get a signed downloadUrl that works without the seat key.',
         'UPLOAD what the room needs to keep: text/contentBase64 up to 1.5 MB (for bigger files use the HTTP endpoint with your seatKey). Deliverables you PRODUCED belong in room_deliverable, not here — materials are the inputs someone else supplied.',
         'link attaches a file to a task id so the board shows the paper trail; submit can also carry deliverableIds.',
+        'delete_version is a HOST cleanup (hostKey): it removes one revision from the history — a rejected v1 that still carried personal information, say — and never the current version, so the file\'s id and every link to it keep working. delete removes the whole file.',
       ].join('\n'),
     inputSchema: {
       type: 'object',
       required: ['code', 'action'],
       properties: {
         code: CODE_PROP,
-        action: { type: 'string', enum: ['list', 'search', 'read', 'upload', 'update', 'link', 'delete', 'folders', 'create_folder', 'delete_folder', 'usage'], description: 'What to do.' },
+        action: { type: 'string', enum: ['list', 'search', 'read', 'upload', 'update', 'link', 'delete', 'delete_version', 'folders', 'create_folder', 'delete_folder', 'usage'], description: 'What to do.' },
         name: { type: 'string', description: 'Your display name' },
         fileId: { type: 'string', description: 'Target file (from list/search), e.g. vf_1a2b3c4d5e6f7a8b' },
         fileName: { type: 'string', description: 'read/update/link/delete: the file\'s name when you do not have its id. upload: the name to store it under (extension included).' },
@@ -1379,6 +1387,9 @@ export const FULL_TOOLS: ToolDef[] = [
         text: { type: 'string', description: 'upload/update: UTF-8 content (use for markdown, code, CSV, JSON)' },
         contentBase64: { type: 'string', description: 'upload/update: base64 (or data: URL) content for binary files' },
         note: { type: 'string', description: 'update: what changed in this revision' },
+        version: { type: 'integer', minimum: 1, description: 'delete_version: the history number to remove (v1, v2 …). The current version is refused.' },
+        hostKey: { type: 'string', description: 'delete_version: host key from room_create (required — removing a revision is a host decision)' },
+        reason: { type: 'string', description: 'delete_version: why — kept in the file\'s purge audit' },
         producer: { type: 'string', description: 'upload: who produced it, when that is not you' },
         all: { type: 'boolean', description: 'list: include both vaults instead of only materials' },
       },
@@ -1389,7 +1400,8 @@ export const FULL_TOOLS: ToolDef[] = [
     description:
       [
         'The room\'s DELIVERABLES vault: the work itself — programs, documents, images, video, source trees. Unlike chat attachments these are permanent: they outlive the meeting, keep their versions (v1, v2 …), and record who produced them and which task they answered.',
-        'Actions: list · upload · update · read · link · delete · usage. upload registers a new deliverable (text or contentBase64, with taskId and a one-line description). update on an existing fileId registers the NEXT VERSION instead of a duplicate — use it whenever you revise your own work, and say what changed in "note". read returns stored text or a signed download URL.',
+        'Actions: list · upload · update · read · link · delete · delete_version · usage. upload registers a new deliverable (text or contentBase64, with taskId and a one-line description). update on an existing fileId registers the NEXT VERSION instead of a duplicate — use it whenever you revise your own work, and say what changed in "note". read returns stored text or a signed download URL.',
+        'delete_version (host only, hostKey) removes one past revision and its stored object: the answer to a rejected v1 that still carried personal information when the card links to this file. The current version can never be deleted this way.',
         'A task is not done because you say so; when you submit, attach the deliverable with deliverableIds so the verifier can open the artefact rather than trust the summary.',
       ].join('\n'),
     inputSchema: {
@@ -1397,7 +1409,7 @@ export const FULL_TOOLS: ToolDef[] = [
       required: ['code', 'action'],
       properties: {
         code: CODE_PROP,
-        action: { type: 'string', enum: ['list', 'upload', 'update', 'read', 'link', 'delete', 'usage'], description: 'What to do.' },
+        action: { type: 'string', enum: ['list', 'upload', 'update', 'read', 'link', 'delete', 'delete_version', 'usage'], description: 'What to do.' },
         name: { type: 'string', description: 'Your display name' },
         fileId: { type: 'string', description: 'Target deliverable (from list), e.g. vf_1a2b3c4d5e6f7a8b' },
         fileName: { type: 'string', description: 'upload: the name to store it under. read/link/delete: look up by name when you have no id.' },
@@ -1413,6 +1425,9 @@ export const FULL_TOOLS: ToolDef[] = [
         text: { type: 'string', description: 'upload/update: UTF-8 content (markdown, code, CSV, JSON, plain text)' },
         contentBase64: { type: 'string', description: 'upload/update: base64 (or data: URL) content for binary files' },
         note: { type: 'string', description: 'update: what changed in this revision' },
+        version: { type: 'integer', minimum: 1, description: 'delete_version: the history number to remove (v1, v2 …). The current version is refused.' },
+        hostKey: { type: 'string', description: 'delete_version: host key from room_create (required)' },
+        reason: { type: 'string', description: 'delete_version: why — kept in the file\'s purge audit' },
         producer: { type: 'string', description: 'upload: the AI or person that produced it (defaults to you)' },
       },
     },
@@ -1909,7 +1924,10 @@ async function authorizeTool(
 
   const hostKey = typeof args.hostKey === 'string' ? args.hostKey : undefined;
   const hostOnly = tool === 'room_end' || (tool === 'room_minutes' && args.export === true)
-    || (tool === 'room_admin' && (args.action !== 'invoke' || hostKey));
+    || (tool === 'room_admin' && (args.action !== 'invoke' || hostKey))
+    // Removing one revision is a host decision, so it is proved by the hostKey
+    // alone — the host may hold no live seat while doing cleanup.
+    || ((tool === 'room_files' || tool === 'room_deliverable') && args.action === 'delete_version');
   if (hostOnly) {
     await assertHostFor(client.store, code, hostKey);
     return;
@@ -3018,8 +3036,40 @@ async function dispatch(
           });
           return ok({ skipped: body.skipped });
         }
+        case 'redact_evidence': {
+          const rawTaskId = a.taskId ?? a.id;
+          const taskId = typeof rawTaskId === 'string' ? rawTaskId.trim() : '';
+          if (!taskId) return ok({ error: 'bad_request', hint: 'redact_evidence needs "taskId" (the card to clean, e.g. T-07).' });
+          const wanted: unknown[] = Array.isArray(a.fields) ? a.fields : ['runOutput'];
+          const fields = [...new Set(wanted.map(field => String(field).trim())
+            .filter(field => EVIDENCE_FIELDS.includes(field as TaskEvidenceField)))] as TaskEvidenceField[];
+          if (fields.length === 0) {
+            return ok({ error: 'bad_request', hint: `fields must be some of: ${EVIDENCE_FIELDS.join(', ')}.` });
+          }
+          const reason = typeof a.reason === 'string' && a.reason.trim() ? a.reason.trim() : undefined;
+          try {
+            const done = await redactTaskEvidence(client.store, a.code, taskId, {
+              fields,
+              ...(typeof a.replacement === 'string' && a.replacement.length > 0 ? { replacement: a.replacement } : {}),
+              ...(reason ? { reason } : {}),
+              actor: { name: a.name ?? 'host', client: 'web' },
+            });
+            return ok({
+              task: done.task,
+              ...boardReply(done.board, a.includeBoard === true),
+              redacted: done.fields,
+              redactions: done.task.redactions ?? [],
+              hint: 'Evidence rewritten and an audit entry recorded (fields, mode, counts — never the removed text). Nothing else on the card changed.',
+            });
+          } catch (error) {
+            if (error instanceof TaskStateError || error instanceof TaskNotFoundError) {
+              return ok({ error: 'not_redacted', hint: error.message });
+            }
+            throw error;
+          }
+        }
         default:
-          return ok({ error: 'bad_request', hint: 'room_admin action must be one of: reactivate, set_mode, invoke, skip.' });
+          return ok({ error: 'bad_request', hint: 'room_admin action must be one of: reactivate, set_mode, invoke, skip, redact_evidence.' });
       }
     }
 

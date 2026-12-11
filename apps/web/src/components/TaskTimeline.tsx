@@ -9,6 +9,7 @@ const LABELS: Record<TaskTimelineKind, string> = {
   notification_created: 'Notification queued', notification_published: 'Notification published to room',
   notification_superseded: 'Pending notification replaced or withdrawn',
   review_acknowledged: 'Reviewer acknowledged', review_started: 'Reviewer reported starting', review_verdict: 'Review verdict',
+  evidence_redacted: 'Evidence redacted by host',
 };
 
 const readable = (value: string) => value.replaceAll('_', ' ');
