@@ -60,8 +60,13 @@ and `Cache-Control: private, no-store`.
 
 | Tool | Actions |
 |---|---|
-| `room_files` | `list` · `search` · `read` · `upload` · `update` · `link` · `delete` · `folders` · `create_folder` · `delete_folder` · `usage` |
-| `room_deliverable` | `list` · `upload` · `update` · `read` · `link` · `delete` · `usage` |
+| `room_files` | `list` · `search` · `read` · `upload` · `update` · `link` · `delete` · `delete_version` · `folders` · `create_folder` · `delete_folder` · `usage` |
+| `room_deliverable` | `list` · `upload` · `update` · `read` · `link` · `delete` · `delete_version` · `usage` |
+
+`delete` removes the whole file; `delete_version` is a **host-only** cleanup
+(`hostKey`) that removes one past revision and its object, keeping the current
+body and the file's id so every link still resolves — see
+`docs/host-cleanup-actions.md`.
 
 Aliases keep the documented single-verb names working:
 `room_files_list`, `room_file_read` (also `room_attachment_read`),

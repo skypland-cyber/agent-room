@@ -35,7 +35,7 @@ import {
   vaultFilesForTask,
   vaultUsage,
 } from '@agent-room/upstash-client';
-import { createRemoteRoomClient, type RemoteRoomClient } from './_mcpRoomClient.js';
+import { createRemoteRoomClient, assertHostFor, type RemoteRoomClient } from './_mcpRoomClient.js';
 import { blobStoreFailed, createBlobStore } from './_blobStore.js';
 import { siteUrl } from './_siteUrl.js';
 import { canDeleteFile } from './_fileAccess.js';
@@ -44,6 +44,7 @@ import { syncEvent } from './_notion/sync.js';
 import {
   VaultRequestError,
   deleteVaultFileWithObjects,
+  deleteVaultVersionWithObject,
   findVaultFile,
   readVaultFileSlice,
   reviseVaultFile,
@@ -356,6 +357,49 @@ export async function runVaultTool(
       return result({ deleted: true, id: file.id, name: file.name });
     }
 
+    // Host cleanup: remove ONE revision of a file, keeping the current bytes and
+    // the file's id (so every card, link and download still resolves). The
+    // reason this exists at all is an audit like T-65: a rejected revision that
+    // still carried personal information sat in the history where "delete file"
+    // was the only removal path, and that path breaks the card.
+    case 'delete_version': {
+      const hostKey = text(args.hostKey).trim();
+      if (!hostKey) return fail('host_key_required', 'delete_version is a host cleanup — pass the hostKey from room_create.');
+      const version = Number(args.version);
+      if (!Number.isInteger(version) || version < 1) {
+        return fail('bad_request', 'delete_version needs "version" — the history number to remove, e.g. 1.');
+      }
+      const file = await resolveFile(client, code, args);
+      if (!file) return fail('file_not_found', 'Pass fileId from action "list", or fileName.');
+      try {
+        await assertHostFor(client.store, code, hostKey);
+      } catch {
+        return fail('not_host', 'A valid room host key is required. Only the host removes a revision of the record.');
+      }
+      const blob = createBlobStore();
+      if (blobStoreFailed(blob)) return fail('storage_unavailable', blob.message);
+      try {
+        const removed = await deleteVaultVersionWithObject(
+          { store: client.store, blob: blob.store },
+          code,
+          file.id,
+          version,
+          caller || 'host',
+          text(args.reason).trim() || undefined,
+        );
+        return result({
+          file: row(removed.file),
+          deletedVersion: removed.removed.version,
+          remainingVersions: removed.file.versions.map(item => item.version),
+          currentVersion: removed.file.version,
+          hint: `v${removed.removed.version} removed and its stored object deleted. v${removed.file.version} is still the current body, and every link to this file keeps working.`,
+        });
+      } catch (error) {
+        if (error instanceof VaultRequestError) return fail(error.code, error.message);
+        throw error;
+      }
+    }
+
     case 'folders':
       return result({ folders: (await listVaultFolders(client.store, code)).map(folder => ({ id: folder.id, name: folder.name, parentId: folder.parentId ?? null })) });
 
@@ -380,7 +424,7 @@ export async function runVaultTool(
       return result(await vaultUsage(client.store, code));
 
     default:
-      return fail('bad_request', `action must be one of: list, search, read, upload, update, link, delete, folders, create_folder, delete_folder, usage.`);
+      return fail('bad_request', `action must be one of: list, search, read, upload, update, link, delete, delete_version, folders, create_folder, delete_folder, usage.`);
   }
 }
 

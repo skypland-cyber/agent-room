@@ -90,7 +90,12 @@ wants refusal opts into it for that room's deployment.
   (T-65 F1) was a grep pattern of pieces — a bare name, a `local@domain` with
   no TLD, and a `010-` prefix. Those shapes are left alone: a prefix rule would
   also flag the masked `010-****-5678` that the warning itself recommends. That
-  case is covered by the rule "no search patterns in evidence", not by code.
+  case is covered by the rule "no search patterns in evidence", and by the host
+  cleanup action `room_admin redact_evidence` with an explicit `replacement`
+  (see `docs/host-cleanup-actions.md`), not by the scan.
+- **Warnings and cleanups are separate.** This scan writes nothing and rewrites
+  nothing; a card that was warned in `warn` mode still holds the value until a
+  host runs `redact_evidence`.
 
 ## Tests
 

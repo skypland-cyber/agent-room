@@ -3,7 +3,7 @@
 // A file uploaded from the UI must be exactly as readable by an agent as one
 // an agent uploaded, so the rules live here and not in either handler.
 
-import type { ClientKind, Message, VaultFile, VaultFileKind } from '@agent-room/shared';
+import type { ClientKind, Message, VaultFile, VaultFileKind, VaultVersion } from '@agent-room/shared';
 import {
   VAULT_MAX_FILE_BYTES,
   VAULT_MAX_VERSIONS,
@@ -20,7 +20,9 @@ import {
   deleteVaultFile,
   newVaultFileId,
   putVaultFile,
+  removeVaultVersion,
   vaultStorageKeys,
+  VaultVersionError,
 } from '@agent-room/upstash-client';
 import type { BlobStore } from './_blobStore.js';
 import { vaultStorageKey } from './_blobStore.js';
@@ -316,6 +318,40 @@ export async function findVaultFile(store: UpstashClient, code: string, id: stri
     if (file) return file;
   }
   return null;
+}
+
+/**
+ * Remove one revision: the record first, then its bytes.
+ *
+ * Order matters. If the object delete fails the record is already clean, so the
+ * version stays unreachable through the app (the orphan bytes are a storage
+ * bill, not a leak anyone can open). The reverse order would leave a record
+ * pointing at bytes that are gone — a download that 404s with no explanation.
+ *
+ * Host-only by contract: the caller authenticates the hostKey (see
+ * api/_vaultTools.ts), because removing a version of somebody's deliverable is
+ * not a producer's decision to make.
+ */
+export async function deleteVaultVersionWithObject(
+  deps: VaultDeps,
+  code: string,
+  id: string,
+  version: number,
+  by: string,
+  reason?: string,
+): Promise<{ file: VaultFile; removed: VaultVersion }> {
+  const file = await findVaultFile(deps.store, code, id);
+  if (!file) throw new VaultRequestError('No such file in this room vault.', 404, 'file_not_found');
+  try {
+    const result = await removeVaultVersion(deps.store, file.kind, code, id, version, { by, ...(reason ? { reason } : {}) });
+    await deps.blob.delete([result.removed.storageKey]).catch(() => 0);
+    return result;
+  } catch (error) {
+    if (error instanceof VaultVersionError) {
+      throw new VaultRequestError(error.message, error.code === 'current_version' ? 409 : 404, error.code);
+    }
+    throw error;
+  }
 }
 
 export interface VaultTextSlice {

@@ -458,6 +458,28 @@ export interface TaskEvidence {
   at: number;            // epoch ms
 }
 
+//
+// Host cleanup of evidence that was stored with personal information in it.
+//
+// The audit record deliberately holds NO text from the field: field names, how
+// the field was rewritten (masked patterns vs. an explicit placeholder), how
+// many matches the scan found and which PII types they were. That is enough to
+// answer "what was cleaned, by whom, when, and why" after an export, without
+// the record becoming a second copy of what was removed.
+export type TaskEvidenceField = 'fileListing' | 'fileExcerpt' | 'runOutput' | 'checks';
+
+export interface TaskRedaction {
+  at: number;                                  // epoch ms
+  by: string;                                  // host display name
+  byClient?: ClientKind;
+  fields: TaskEvidenceField[];                 // fields actually rewritten
+  mode: 'mask' | 'replace';                    // pattern masking vs. explicit placeholder
+  placeholder?: string;                        // the replacement text, when mode is 'replace'
+  hits?: number;                               // PII matches the scan found before the rewrite
+  types?: string[];                            // PII types found (labels, never values)
+  reason?: string;
+}
+
 export interface TaskVerdict {
   verdict: 'done' | 'rejected';
   note?: string;         // verifier's reasoning / what to fix on reject
@@ -515,7 +537,8 @@ export interface TaskNotification {
 export type TaskTimelineKind = 'history_started' | 'task_created' | 'owner_assigned' | 'reviewer_assigned'
   | 'state_changed' | 'scope_changed' | 'execution_started' | 'execution_renewed' | 'execution_ended'
   | 'waiting' | 'resumed' | 'review_readiness' | 'notification_created' | 'notification_published' | 'notification_superseded'
-  | 'review_acknowledged' | 'review_started' | 'review_verdict';
+  | 'review_acknowledged' | 'review_started' | 'review_verdict'
+  | 'evidence_redacted';
 
 /** Observed task facts, not a transcript of an external IDE's internal work. */
 export interface TaskTimelineEvent {
@@ -668,6 +691,9 @@ export interface Task {
   // full `evidence` path. Mutually informative, not mutually exclusive.
   readinessNote?: string;
   evidence?: TaskEvidence; // latest submitted evidence (kept across rejects)
+  // Host cleanups of that evidence (append-only, bounded). A done card is
+  // normally frozen; this is the one recorded exception.
+  redactions?: TaskRedaction[];
   verdict?: TaskVerdict;   // latest verifier ruling
   cancellation?: TaskCancellation; // set when archived to 'cancelled'
   pause?: TaskPause;       // latest pause (kept after resume as history)

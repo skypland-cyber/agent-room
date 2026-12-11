@@ -28,6 +28,7 @@
 import type { VaultFile, VaultFileKind, VaultFolder, VaultUsage, VaultVersion } from '@agent-room/shared';
 import { VAULT_MAX_FILES_PER_KIND, VAULT_MAX_FOLDERS, VAULT_MAX_ROOM_BYTES, VAULT_MAX_VERSIONS, vaultFileMatches } from '@agent-room/shared';
 import type { UpstashClient } from './client.js';
+import { UpstashError } from './errors.js';
 import { sha256Hex } from './sha256.js';
 
 /** Materials are room-scoped working files, not an archive. */
@@ -272,6 +273,74 @@ export async function addVaultVersion(
   };
   await putVaultFile(client, next, { tags: current.tags, taskId: current.taskId });
   return { file: next, prunedKeys: dropped.map(item => item.storageKey).filter(Boolean) };
+}
+
+export type VaultVersionRemovalErrorCode = 'version_not_found' | 'current_version' | 'last_version';
+
+/**
+ * Refusal to remove one revision, with the code the tool layer turns into a
+ * sentence. `current_version` is the one that matters: the newest bytes are what
+ * every link, card and download resolves to, so a cleanup never removes them.
+ */
+export class VaultVersionError extends UpstashError {
+  constructor(readonly code: VaultVersionRemovalErrorCode, message: string) {
+    super(message);
+    this.name = 'VaultVersionError';
+  }
+}
+
+export interface RemoveVaultVersionOptions {
+  by: string;
+  reason?: string;
+  now?: number;
+}
+
+/**
+ * Remove ONE revision from a file's history and hand back the storage key its
+ * bytes are at, so the caller can delete the object.
+ *
+ * This is the narrow answer to a rejected revision that still carries personal
+ * information: deleting the whole file would break the card's deliverable link
+ * and leave the good revision reachable only by re-upload; deleting v1 leaves
+ * v2 (the clean body) exactly where it was, under the same id.
+ *
+ * Refused: the current version (the file IS those bytes), and the only version
+ * left (that would be a delete of the file wearing another name). The audit
+ * entry keeps the version number, host and reason — not the key or the bytes.
+ */
+export async function removeVaultVersion(
+  client: UpstashClient,
+  kind: VaultFileKind,
+  code: string,
+  id: string,
+  version: number,
+  options: RemoveVaultVersionOptions,
+): Promise<{ file: VaultFile; removed: VaultVersion }> {
+  const current = await getVaultFile(client, kind, code, id);
+  if (!current) throw new VaultVersionError('version_not_found', `No file ${id} in this room vault.`);
+  const target = current.versions.find(item => item.version === version);
+  if (!target) throw new VaultVersionError('version_not_found', `This file has no v${version}.`);
+  if (current.version === version) {
+    throw new VaultVersionError('current_version',
+      `v${version} is the current version — a cleanup never removes the bytes every link resolves to. Revise the file first (room_files update), then delete the older version.`);
+  }
+  if (current.versions.length <= 1) {
+    throw new VaultVersionError('last_version', 'That is the only version left; delete the file itself instead (room_files action "delete").');
+  }
+  const now = options.now ?? Date.now();
+  const next: VaultFile = {
+    ...current,
+    versions: current.versions.filter(item => item.version !== version),
+    purgedVersions: [...(current.purgedVersions ?? []), {
+      version,
+      at: now,
+      by: options.by,
+      ...(options.reason ? { reason: options.reason.slice(0, 500) } : {}),
+    }].slice(-20),
+    updatedAt: now,
+  };
+  await putVaultFile(client, next, { tags: current.tags, taskId: current.taskId });
+  return { file: next, removed: target };
 }
 
 export async function vaultUsage(client: UpstashClient, code: string): Promise<VaultUsage> {

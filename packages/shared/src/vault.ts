@@ -128,6 +128,19 @@ export interface VaultFile {
   extraction?: { kind: 'text' | 'docx' | 'xlsx' | 'pdf'; approximate: boolean; chars: number };
   /** Set when the file is pinned to the top of the vault. */
   starred?: boolean;
+  /**
+   * Versions a host removed on purpose (a rejected revision that still carried
+   * personal information, say). Append-only audit: which version went, when,
+   * by whom and why — never the bytes or the storage key.
+   */
+  purgedVersions?: VaultVersionPurge[];
+}
+
+export interface VaultVersionPurge {
+  version: number;
+  at: number;
+  by: string;
+  reason?: string;
 }
 
 export interface VaultFolder {
