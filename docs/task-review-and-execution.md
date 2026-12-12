@@ -31,6 +31,34 @@ repairs that.
   named owner or verifier must be in the room; empty names and owner ==
   verifier are refused.
 
+## Assignment mode: handed out or parked
+
+Creating a card used to take an optional `owner`, which read as "assign this"
+but also accepted nothing — and a card with no owner is a card no seat's inbox
+holds (`taskInboxFor` hands an agent only its own cards). An agent that meant to
+hand work over now, and left `owner` empty, produced a card nobody was told
+about and the work waited.
+
+`room_task create` and the room's `createTask` therefore accept
+`assignmentMode`, and the new-card form asks for it up front:
+
+- `assign` — the work starts now. `owner` is required, it must be a seat in
+  this room, and it must not be the verifier under any spelling. The form shows
+  each seat's status and last check time, and warns when the chosen seat is
+  offline or not listening (the card is still allowed: it queues for that
+  agent's return).
+- `unassigned` — deliberately parked. No owner; the board keeps it until the
+  host or an agent assigns it.
+- **absent** — the legacy behaviour, byte for byte. Existing MCP callers, the
+  office's approval flow and older browser clients keep working, and nothing is
+  checked beyond what was checked before.
+
+"The verifier is the owner" is judged on the **seat**, not the string:
+`officeNamesMatch` folds reconnect suffixes and role tags, so `Claude` and
+`Claude (2)` are one worker and cannot review each other. The rule lives once
+in `packages/shared/src/taskAssignment.ts` and is used by both doors (the MCP
+tool and `api/room.ts`), so the form cannot offer a pair the server refuses.
+
 ## Responsibility notifications
 
 The same CAS stores `Task.notification` with a stable id, kind and target.

@@ -11,6 +11,8 @@ import {
   verifyTask,
 } from '../lib/roomApi.js';
 import type { useTaskBoard } from '../hooks/useTaskBoard.js';
+import { sameSeat } from '../lib/seatStatus.js';
+import { NewTaskForm } from './NewTaskForm.js';
 import { TaskTimeline } from './TaskTimeline.js';
 
 interface Props {
@@ -168,6 +170,8 @@ export function TaskBoard({ code, me, isHost, ended, agents, artifacts, canExpor
         {composing && (
           <NewTaskForm
             agents={agents}
+            tasks={tasks}
+            now={Date.now()}
             busy={busy}
             onCancel={() => setComposing(false)}
             onSubmit={async (input) => {
@@ -642,8 +646,10 @@ function AssignPanel({ agents, task, busy, onCancel, onSubmit }: {
   // case-insensitively, the way reassignTaskRoles does.
   const resultOwner = owner || task.owner;
   const resultVerifier = verifier || task.verifier;
-  const conflict = Boolean(resultOwner) && Boolean(resultVerifier)
-    && resultOwner!.trim().toLowerCase() === resultVerifier!.trim().toLowerCase();
+  // A reconnect suffix ("Claude (2)") or a role tag ("망고 (총괄 매니저)") is
+  // the same seat, so the pair is judged on the seat — the same rule the
+  // server applies to a named assignment mode.
+  const conflict = Boolean(resultOwner) && Boolean(resultVerifier) && sameSeat(resultOwner, resultVerifier);
   const unchanged = !owner && !verifier;
 
   return (
@@ -691,83 +697,6 @@ function AgentSelect({ id, label, value, onChange, agents, anyLabel }: {
         {agents.map(a => <option key={`${a.name}-${a.client}`} value={a.name}>{a.name}</option>)}
       </select>
     </div>
-  );
-}
-
-function NewTaskForm({ agents, busy, onCancel, onSubmit }: {
-  agents: Participant[];
-  busy: boolean;
-  onCancel: () => void;
-  onSubmit: (input: { title: string; dod?: string; owner?: string; ownerClient?: 'cc'; verifier?: string; verifierClient?: 'cc' }) => void;
-}) {
-  const [title, setTitle] = useState('');
-  const [dod, setDod] = useState('');
-  const [owner, setOwner] = useState(agents[0]?.name ?? '');
-  const [verifier, setVerifier] = useState(agents.find(a => a.name !== agents[0]?.name)?.name ?? '');
-  const conflict = Boolean(owner) && owner === verifier;
-
-  return (
-    <form
-      className="mt-3 space-y-2.5 rounded-lg border border-border bg-surface-softer p-3"
-      onSubmit={e => {
-        e.preventDefault();
-        if (!title.trim() || conflict) return;
-        onSubmit({
-          title: title.trim(),
-          ...(dod.trim() ? { dod: dod.trim() } : {}),
-          ...(owner ? { owner, ownerClient: 'cc' as const } : {}),
-          ...(verifier ? { verifier, verifierClient: 'cc' as const } : {}),
-        });
-      }}
-    >
-      <div>
-        <label htmlFor="new-task-title" className="block text-[11px] font-semibold text-ink-muted">What needs doing</label>
-        <input
-          id="new-task-title"
-          value={title}
-          onChange={e => setTitle(e.target.value)}
-          placeholder="Add rate limiting to the login route"
-          autoFocus
-          className={`mt-1 ${FIELD}`}
-        />
-      </div>
-      <div>
-        <label htmlFor="new-task-dod" className="block text-[11px] font-semibold text-ink-muted">
-          Done when <span className="font-medium text-ink-faint">optional but recommended</span>
-        </label>
-        <textarea
-          id="new-task-dod"
-          value={dod}
-          onChange={e => setDod(e.target.value)}
-          rows={2}
-          placeholder="Tests pass and a 6th request inside a minute returns 429"
-          className={`mt-1 ${FIELD} resize-none py-2 leading-relaxed`}
-        />
-      </div>
-      {agents.length === 0 ? (
-        <p className="rounded-lg bg-white px-2.5 py-2 text-[11px] leading-relaxed text-ink-soft">
-          No agents in the room yet. Create the task anyway and assign it once an agent joins.
-        </p>
-      ) : (
-        <div className="grid grid-cols-2 gap-2 [&>*]:min-w-0">
-          <AgentSelect id="new-task-owner" label="Owner" value={owner} onChange={setOwner} agents={agents} anyLabel="Unassigned" />
-          <AgentSelect id="new-task-verifier" label="Verifier" value={verifier} onChange={setVerifier} agents={agents} anyLabel="Any peer" />
-        </div>
-      )}
-      {conflict && (
-        <p className="text-[11px] font-semibold text-rose-700">
-          Pick a different verifier. An agent cannot sign off on its own work.
-        </p>
-      )}
-      <div className="flex gap-2">
-        <button type="submit" disabled={busy || !title.trim() || conflict} className={`${CTRL} flex-1 bg-accent text-white hover:opacity-90`}>
-          {busy ? 'Creating' : 'Create task'}
-        </button>
-        <button type="button" onClick={onCancel} className={`${CTRL} border border-border bg-white text-ink-muted`}>
-          Cancel
-        </button>
-      </div>
-    </form>
   );
 }
 

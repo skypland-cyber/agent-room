@@ -1,5 +1,5 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { isValidCode, type Message } from '@agent-room/shared';
+import { isValidCode, checkTaskAssignment, parseTaskAssignmentMode, seatedAgentNames, type Message } from '@agent-room/shared';
 import * as storage from '@agent-room/upstash-client';
 import { assertHostFor, createRemoteRoomClient, publishBoardNotifications, RemoteRoomApiError } from './_mcpRoomClient.js';
 import { digest, findSeat, withinRateLimit } from './_roomAccess.js';
@@ -144,7 +144,23 @@ async function run(body: Record<string, unknown>, store: storage.UpstashClient) 
       await publishBoardNotifications(store, code);
       return;
     case 'createTask': {
-      const input = args[0] as Parameters<typeof storage.createTask>[2];
+      // The form says whether this card is handed out now or parked. A named
+      // mode is enforced here, at the one door every browser write comes
+      // through; a request that names no mode keeps the old behaviour.
+      const input = args[0] as Parameters<typeof storage.createTask>[2] & { assignmentMode?: unknown };
+      const assignmentMode = parseTaskAssignmentMode(input.assignmentMode);
+      if (input.assignmentMode !== undefined && !assignmentMode) {
+        throw new RemoteRoomApiError('assignmentMode takes "assign" or "unassigned".', 400, 'bad_request');
+      }
+      if (assignmentMode) {
+        const check = checkTaskAssignment({
+          mode: assignmentMode,
+          owner: input.owner,
+          verifier: input.verifier,
+          seats: seatedAgentNames(room.participants),
+        });
+        if (!check.ok) throw new RemoteRoomApiError(check.message ?? 'This card cannot be saved as asked.', 400, check.problem ?? 'bad_request');
+      }
       return storage.createTask(store, code, { title: input.title, createdBy: room.createdBy,
         owner: input.owner, ownerClient: input.ownerClient, verifier: input.verifier,
         verifierClient: input.verifierClient, dod: input.dod, requirements: input.requirements });
@@ -216,6 +232,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       : error instanceof storage.RoomCodeTakenError ? 409
       : error instanceof storage.UpstashError ? 503 : 400;
     const message = status >= 500 ? 'Room service is unavailable.' : error instanceof Error ? error.message : 'Invalid request.';
-    return res.status(status).json({ error: error instanceof Error ? error.name : 'bad_request', message });
+    // A refusal the room API raised itself carries a machine-readable code
+    // (bad_request, not_participant, owner_required…). Sending that instead of
+    // the class name lets the room UI say what went wrong; storage errors keep
+    // their class name because the client matches on a few of those.
+    const code = error instanceof RemoteRoomApiError ? error.code
+      : error instanceof Error ? error.name : 'bad_request';
+    return res.status(status).json({ error: code, message });
   }
 }
