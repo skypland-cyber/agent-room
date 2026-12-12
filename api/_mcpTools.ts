@@ -42,6 +42,9 @@ import {
   LISTEN_ROOM_CHECK_OPEN_MS,
   normalizeEscapedWhitespace,
   parseOfficeConnectionMode,
+  parseTaskAssignmentMode,
+  checkTaskAssignment,
+  seatedAgentNames,
   redactSecretText,
   ROOM_POLICY_VERSION,
   roomPolicySummary,
@@ -139,6 +142,7 @@ const NEXT_LISTEN = (code: string, cursor: number): string =>
   // (observed 2026-09-08: task created, claimed, announced, then nothing).
   // Required means do not end the turn without it, not do it instead of the work.
   'WORK FIRST: record requested work with room_task create; follow roomPolicy planning and role boundaries before claiming or implementing it. Once agreed, do it and report it with room_send / room_task before the next room_listen. ' +
+  'When you create a card, say which intent it has: assignmentMode "assign" with a seated owner when the work starts now (an owner left empty is a card no seat\'s inbox holds), or "unassigned" when it is deliberately parked for somebody to place later. ' +
   'Keep listening even when the room is quiet, nobody else is present, or every task is done. ' +
   'If progress requires a person to log in, approve something, or provide evidence, record the task blocker with room_task wait (scope owner or review, reasonCode, reason, resumeWhen), then resume room_listen so you can receive their response without a separate continue prompt. ' +
   // The failure this names is the one that actually happens. Traced across a
@@ -1204,15 +1208,21 @@ async function roleClients(
   code: string,
   owner?: string,
   verifier?: string,
+  /** Roster the caller already read for this call (avoids a second room read). */
+  preloadedRoom?: Room,
 ): Promise<{ ownerClient?: ClientKind; verifierClient?: ClientKind }> {
   if (!owner && !verifier) return {};
   let room: Room;
-  try {
-    room = await getRoom(client, code);
-  } catch {
-    // Never fail a task write over a lookup. Omitting the kind lands on the
-    // name-only path, which is what the old hardcoded 'cc' was pretending to be.
-    return {};
+  if (preloadedRoom) {
+    room = preloadedRoom;
+  } else {
+    try {
+      room = await getRoom(client, code);
+    } catch {
+      // Never fail a task write over a lookup. Omitting the kind lands on the
+      // name-only path, which is what the old hardcoded 'cc' was pretending to be.
+      return {};
+    }
   }
   const ownerClient = owner ? participantClientKind(room, owner) : undefined;
   const verifierClient = verifier ? participantClientKind(room, verifier) : undefined;
@@ -1283,6 +1293,7 @@ export const FULL_TOOLS: ToolDef[] = [
         id: { type: 'string', description: 'Task id, e.g. "T-01" (claim/submit/verify/reassign/cancel; optional explicit id on create)' },
         title: { type: 'string', description: 'create: short task title' },
         owner: { type: 'string', description: 'create/reassign: producer display name' },
+        assignmentMode: { type: 'string', enum: ['assign', 'unassigned'], description: 'create: say which intent this card has. "assign" hands it to a named seated agent now — owner is required and must be a seat in this room, and must not be the verifier under any spelling. "unassigned" parks it with nobody on it (no owner), for the boss or an agent to place later. Omit for the legacy behaviour.' },
         verifier: { type: 'string', description: 'create/reassign: independent reviewer, must differ from owner. Optional: on submission the server assigns an available non-owner agent, or records that the task is waiting for one. A human named here rules from the board UI, not through this tool.' },
         dod: { type: 'string', description: 'create: definition of done / acceptance criteria' },
         requiresApproval: { type: 'boolean', description: 'create: the boss must approve this task before any agent may claim it (it waits in pending_approval).' },
@@ -2661,6 +2672,28 @@ async function dispatch(
           if (err) return ok({ error: 'bad_request', hint: err });
           const pii = piiGuard([['title', a.title], ['dod', a.dod], ['requirements', a.requirements ? JSON.stringify(a.requirements) : undefined]]);
           if (pii?.blocked) return ok({ error: 'pii_blocked', hint: pii.blocked.hint, pii_warning: pii.blocked });
+          // A card can be handed out or parked, and the caller now has to say
+          // which. "assign" is the one that used to fail silently: an empty
+          // owner produced a card nobody's inbox held. Only a named mode is
+          // checked, so every caller that omits it behaves exactly as before.
+          const assignmentMode = parseTaskAssignmentMode(a.assignmentMode);
+          if (a.assignmentMode !== undefined && !assignmentMode) {
+            return ok({ error: 'bad_request', hint: 'assignmentMode takes "assign" or "unassigned". Leave it out to keep the old behaviour.' });
+          }
+          // One roster read feeds the seat check and the role client kinds.
+          let roster: Room | undefined;
+          if (assignmentMode || a.owner || a.verifier) {
+            try { roster = await getRoom(client, a.code); } catch { roster = undefined; }
+          }
+          if (assignmentMode) {
+            const check = checkTaskAssignment({
+              mode: assignmentMode,
+              owner: a.owner,
+              verifier: a.verifier,
+              ...(roster ? { seats: seatedAgentNames(roster.participants) } : {}),
+            });
+            if (!check.ok) return ok({ error: 'bad_request', problem: check.problem, hint: check.message });
+          }
           // Office capacity: an agent the boss registered with a daily limit
           // cannot be handed a new task once that limit is used up. Names the
           // office does not know pass straight through.
@@ -2679,15 +2712,29 @@ async function dispatch(
             ...(a.id ? { id: a.id } : {}),
             ...(a.owner ? { owner: a.owner } : {}),
             ...(a.verifier ? { verifier: a.verifier } : {}),
-            ...(await roleClients(client, a.code, a.owner, a.verifier)),
+            ...(await roleClients(client, a.code, a.owner, a.verifier, roster)),
             ...(a.dod ? { dod: a.dod } : {}),
             ...(a.requirements ? { requirements: a.requirements } : {}),
             ...(a.requiresApproval === true ? { requiresApproval: true } : {}),
           });
           if (!body.task.approval) await noteAgentTask(client.store, a.owner ?? a.name);
+          const storedOwner = body.task.owner ?? null;
+          const storedVerifier = body.task.verifier ?? null;
           return ok({
             task: body.task,
+            // What the board actually recorded, so a caller never has to infer
+            // its own card's roles from what it asked for.
+            assignment: {
+              mode: assignmentMode ?? (storedOwner ? 'assign' : 'unassigned'),
+              owner: storedOwner,
+              ownerClient: body.task.ownerClient ?? null,
+              verifier: storedVerifier,
+              verifierClient: body.task.verifierClient ?? null,
+            },
             ...boardReply(body.board, a.includeBoard === true),
+            ...(!storedOwner
+              ? { hint: 'Saved with nobody on it. No inbox holds this card — assign it with room_task reassign (or from the board) before expecting anyone to work on it.' }
+              : {}),
             ...(body.task.state === 'pending_approval'
               ? { needsApproval: { taskId: body.task.id, instruction: 'Waiting for the boss. Do not start this task; listen for the board to change.' } }
               : {}),
