@@ -286,6 +286,49 @@ describe('office screens render', () => {
     expect(html).toContain('QWE-RTY-234');
   });
 
+  it('reads the board by kind: chips, a badge on every row, and the fixed order', () => {
+    const tasks = [
+      taskRef('T-20', 'todo', { title: '[로드맵 T-71] 구매대행 자동화', updatedAt: now + 5 }),
+      taskRef('T-21', 'todo', { title: '상세페이지 카피 수정', updatedAt: now + 4 }),
+      taskRef('T-22', 'in_progress', { title: '[11시 회의] 어제 숫자 정리', updatedAt: now + 1 }),
+      taskRef('T-23', 'pending_approval', { title: '승인만 있는 업무', requiresApproval: true }),
+      taskRef('T-24', 'todo', { title: '[정기임무] 일일 점검', requiresApproval: true }),
+    ];
+    const html = renderToStaticMarkup(
+      <OfficeWorkPanel overview={{ ...overview, openTasks: tasks, approvals: [] }} onChanged={() => undefined} />,
+    );
+    // A card waiting for approval belongs to the approvals panel alone, so it
+    // does not also spend a row on the open list.
+    expect(html).not.toContain('승인만 있는 업무');
+    // The five chips, the first one the reset.
+    for (const label of ['전체', '회의', '정기임무', '로드맵', '일반']) expect(html).toContain(label);
+    expect(html).toContain('aria-pressed="true"');
+    expect(html).toContain('진행 중 업무 (4)');
+    // What moves today first, then ordinary work, then approval and roadmap todos,
+    // even though the roadmap card was touched most recently.
+    const positions = ['[11시 회의] 어제 숫자 정리', '상세페이지 카피 수정', '[로드맵 T-71] 구매대행 자동화', '[정기임무] 일일 점검']
+      .map(title => html.indexOf(title));
+    expect(positions.every(index => index >= 0)).toBe(true);
+    expect([...positions].sort((a, b) => a - b)).toEqual(positions);
+    // Every row names its kind, so a card is read without opening it.
+    const rows = html.match(/<li\b[^>]*>[\s\S]*?<\/li>/g) ?? [];
+    expect(rows.find(row => row.includes('[11시 회의] 어제 숫자 정리'))).toContain('회의');
+    expect(rows.find(row => row.includes('[로드맵 T-71] 구매대행 자동화'))).toContain('로드맵');
+  });
+
+  it('cuts the open list to twelve rows and says how many are hidden', () => {
+    const tasks = Array.from({ length: 14 }, (_, i) => taskRef(`T-3${i < 10 ? `0${i}` : i}`, 'todo', { title: `업무 ${i}`, updatedAt: now - i }));
+    const html = renderToStaticMarkup(
+      <OfficeWorkPanel overview={{ ...overview, openTasks: tasks, approvals: [] }} onChanged={() => undefined} />,
+    );
+    expect(html).toContain('진행 중 업무 (14)');
+    expect(html).toContain('전체 보기');
+    expect(html).toContain('12/14건 표시');
+    expect(html).toContain('업무 11');
+    expect(html).not.toContain('업무 12');
+    expect(html).not.toContain('업무 13');
+  });
+
   it('queues the reviews with their evidence, and opens the shelf already filtered', () => {
     const reviewing = {
       ...overview,
