@@ -8,6 +8,23 @@ import { abortTask, approveTask, archiveRoomNow, deleteRoom, endRoom, handoffRoo
 import { Badge, Button, Card, Empty, ErrorNote, Input, SectionTitle, formatDate, useOfficeAction } from './ui.js';
 import { useI18n } from '../../i18n/index.js';
 import { qaStatusLabel, roomStatusLabel, taskStateLabel } from '../../i18n/labels.js';
+import {
+  WORK_KIND_FILTERS,
+  WORK_PAGE_SIZE,
+  boardWorkTasks,
+  workKindCounts,
+  workKindOf,
+  type WorkKind,
+  type WorkKindFilter,
+} from './workBoard.js';
+
+/** The badge a card carries, so its kind can be read without opening it. */
+const KIND_TONE: Record<WorkKind, 'neutral' | 'good' | 'warn' | 'bad' | 'info'> = {
+  meeting: 'info',
+  routine: 'warn',
+  roadmap: 'neutral',
+  general: 'neutral',
+};
 
 interface Props {
   overview: OfficeOverview;
@@ -36,6 +53,8 @@ function TaskRow({ task, ownerOffline = false, onChanged, run, busy }: {
 }) {
   const { t } = useI18n();
   const [note, setNote] = useState('');
+  const kind = workKindOf(task.title);
+  const kindLabel = t(`work.kind.${kind}`);
   const key = `${task.code}:${task.id}`;
   const runKey = (name: string) => `${name}-${key}`;
   return (
@@ -44,6 +63,7 @@ function TaskRow({ task, ownerOffline = false, onChanged, run, busy }: {
         <div className="flex flex-wrap items-center gap-2">
           <span className="font-mono text-[11px] text-ink-faint">{task.id}</span>
           <span className="text-sm font-semibold text-ink">{task.title}</span>
+          <Badge tone={KIND_TONE[kind]} title={t('work.kind.aria', { kind: kindLabel })}>{kindLabel}</Badge>
           <Badge tone={STATE_TONE[task.state] ?? 'neutral'}>{taskStateLabel(task.state)}</Badge>
           {task.qaStatus ? <Badge tone={task.qaStatus === 'failed' ? 'bad' : task.qaStatus === 'passed' ? 'good' : 'warn'}>{t('work.row.qa', { status: qaStatusLabel(task.qaStatus) })}</Badge> : null}
           {task.retryCount ? <Badge tone="warn">{t('work.row.retry', { count: task.retryCount })}</Badge> : null}
@@ -111,6 +131,8 @@ function TaskRow({ task, ownerOffline = false, onChanged, run, busy }: {
 export function OfficeWorkPanel({ overview, onChanged }: Props) {
   const { t } = useI18n();
   const [showAll, setShowAll] = useState(false);
+  /** Which kind of work the open list is narrowed to; `all` is the reset. */
+  const [kindFilter, setKindFilter] = useState<WorkKindFilter>('all');
   const [reviewer, setReviewer] = useState('');
   /** The last handoff's outcome, shown once under the rooms list. */
   const [handoff, setHandoff] = useState<{ ok: string; skipped: string[] } | null>(null);
@@ -120,7 +142,12 @@ export function OfficeWorkPanel({ overview, onChanged }: Props) {
     offlineByName.set(agent.name, !offlineByName.has(agent.name) && agent.presence.status === 'offline');
   }
   const running = overview.openTasks.filter(task => task.state !== 'pending_approval');
-  const visible = showAll ? running : running.slice(0, 12);
+  // Fixed order: filter by kind, sort into bands, then cut to the first screen.
+  // See `workBoard.ts` — cutting first would hide the meeting cards this exists
+  // to surface.
+  const kindCounts = workKindCounts(running);
+  const { all: sorted, visible, total: filteredCount } = boardWorkTasks(running, kindFilter, showAll);
+  const kindLabel = (kind: WorkKind | 'all') => t(kind === 'all' ? 'work.filter.all' : `work.kind.${kind}`);
   const reviews = running.filter(task => task.state === 'awaiting_review');
   const reviewers = [...new Set(reviews.flatMap(task => task.verifier ? [task.verifier] : []))].sort();
   const filter = reviewers.includes(reviewer) ? reviewer : '';
@@ -182,13 +209,44 @@ export function OfficeWorkPanel({ overview, onChanged }: Props) {
       <div className="grid gap-5 lg:grid-cols-[1.4fr_1fr]">
         <Card>
           <SectionTitle
-            title={t('work.open.title', { count: running.length })}
+            title={t('work.open.title', { count: sorted.length })}
             hint={t('work.open.hint')}
-            action={running.length > 12 ? (
+            action={sorted.length > WORK_PAGE_SIZE ? (
               <Button variant="ghost" onClick={() => setShowAll(value => !value)}>{showAll ? t('work.open.showLess') : t('work.open.showAll')}</Button>
             ) : undefined}
           />
-          {visible.length === 0 ? <Empty>{t('work.open.empty')}</Empty> : (
+          {running.length > 0 ? (
+            <div className="mb-3 flex flex-wrap items-center gap-1.5" role="group" aria-label={t('work.filter.aria')}>
+              {WORK_KIND_FILTERS.map(id => {
+                const active = kindFilter === id;
+                const count = id === 'all' ? running.length : kindCounts[id];
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    aria-pressed={active}
+                    title={id === 'all' ? t('work.filter.resetTitle') : undefined}
+                    onClick={() => setKindFilter(id)}
+                    className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition ${
+                      active ? 'border-ink bg-ink text-white' : 'border-border bg-white text-ink-muted hover:text-ink'
+                    }`}
+                  >
+                    {kindLabel(id)}
+                    {id === 'all' && kindFilter !== 'all' ? `(${t('work.filter.reset')})` : null}
+                    <span className={active ? 'text-white/70' : 'text-ink-faint'}>{count}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
+          {visible.length < filteredCount ? (
+            <p className="mb-1 text-[11px] text-ink-faint">
+              {t('work.open.shown', { shown: visible.length, total: filteredCount, rest: filteredCount - visible.length })}
+            </p>
+          ) : null}
+          {visible.length === 0 ? (
+            <Empty>{kindFilter === 'all' ? t('work.open.empty') : t('work.open.emptyKind', { kind: kindLabel(kindFilter) })}</Empty>
+          ) : (
             <ul className="divide-y divide-border-faint">
               {visible.map(task => (
                 <TaskRow
