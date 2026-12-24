@@ -1,4 +1,21 @@
-import { LISTEN_LEASE_MS, LISTEN_LEASE_RENEW_MS } from './constants.js';
+import { LISTEN_LEASE_MS, LISTEN_LEASE_RENEW_MS, PRESENCE_DISCONNECTED_MS } from './constants.js';
+import type { Participant } from './types.js';
+
+/**
+ * Whether a seat reads as present right now: holding a live listen lease, or
+ * heard from within the disconnected window. The office's quick-meeting card
+ * and the fallback choice for the conclusion writer both read this one rule.
+ */
+export function participantIsOnline(
+  participant: Pick<Participant, 'listenUntil' | 'lastSeenAt'>,
+  now: number = Date.now(),
+): boolean {
+  if (typeof participant.listenUntil === 'number' && Number.isFinite(participant.listenUntil)
+      && participant.listenUntil >= now) return true;
+  const lastSeen = typeof participant.lastSeenAt === 'number' && Number.isFinite(participant.lastSeenAt)
+    ? participant.lastSeenAt : 0;
+  return now - lastSeen <= PRESENCE_DISCONNECTED_MS;
+}
 
 /**
  * Keeps a participant's `listenUntil` lease alive for as long as the caller is

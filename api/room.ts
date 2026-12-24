@@ -1,5 +1,5 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { isValidCode, checkTaskAssignment, parseTaskAssignmentMode, seatedAgentNames, type Message } from '@agent-room/shared';
+import { isValidCode, checkTaskAssignment, parseQuickMeetingCommand, parseTaskAssignmentMode, quickMeetingSeats, seatedAgentNames, type Message } from '@agent-room/shared';
 import * as storage from '@agent-room/upstash-client';
 import { assertHostFor, createRemoteRoomClient, publishBoardNotifications, RemoteRoomApiError } from './_mcpRoomClient.js';
 import { digest, findSeat, withinRateLimit } from './_roomAccess.js';
@@ -100,12 +100,32 @@ async function run(body: Record<string, unknown>, store: storage.UpstashClient) 
       if (!input || typeof input.text !== 'string' || input.text.length > 32000) {
         throw new RemoteRoomApiError('Invalid message.', 400, 'bad_request');
       }
+      // The host typing "빠른회의, 주제" in the room screen starts the same quick
+      // meeting the office chat box does. Refuse before posting if it cannot start.
+      const quickCommand = seat.name === room.createdBy && seat.client === 'web'
+        ? parseQuickMeetingCommand(input.text) : null;
+      const quickSeats = quickCommand ? quickMeetingSeats(room.participants) : [];
+      if (quickCommand) {
+        if (quickSeats.length === 0) {
+          throw new RemoteRoomApiError('빠른회의에 참여할 AI가 이 방에 없습니다. AI 좌석이 들어와 있는지 확인해 주세요.', 409, 'quick_meeting_no_participants');
+        }
+        const existing = await storage.getQuickMeeting(store, code).catch(() => null);
+        if (existing && existing.status === 'active') {
+          throw new RemoteRoomApiError('이미 진행 중인 빠른회의가 있습니다. 먼저 결론을 내거나 취소해 주세요.', 409, 'quick_meeting_active');
+        }
+      }
       const { name, role, color, initials } = seat;
       const appended = await storage.appendMessage(store, code, {
         id: Number.isSafeInteger(input.id) ? input.id! : Date.now(),
         name, role, color, initials, client: 'web', type: 'msg', text: input.text,
         time: Date.now(), attachments: Array.isArray(input.attachments) ? input.attachments.slice(0, 6) : undefined,
       });
+      if (quickCommand) {
+        await storage.startQuickMeeting(store, code, {
+          topic: quickCommand.topic, startedBy: room.createdBy, participants: quickSeats,
+          ...(quickCommand.rounds !== undefined ? { rounds: quickCommand.rounds } : {}),
+        });
+      }
       // Typing in a room whose work is done is the clearest sign it is not
       // finished after all: the auto-close deadline moves out on the spot.
       if (room.autoClose) await syncRoomAutoClose(store, code).catch(() => undefined);

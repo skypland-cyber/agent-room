@@ -15,4 +15,5 @@ export * from './office.js';
 export * from './shorts.js';
 export * from './officeBackup.js';
 export * from './roomAutoClose.js';
+export * from './quickMeeting.js';
 export { sha256Hex } from './sha256.js';

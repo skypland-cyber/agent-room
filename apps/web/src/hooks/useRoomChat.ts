@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { OfficeChatMessage, OfficeChatRoom, OfficeRoomDigest } from '@agent-room/shared';
+import type { OfficeChatMessage, OfficeChatRoom, OfficeRoomDigest, QuickMeeting } from '@agent-room/shared';
 import { OfficeApiError, roomChat, sayToRoom } from '../lib/officeApi.js';
 
 export const CHAT_POLL_MS = 8_000;
 export const CHAT_KEEP = 120;
+/** While a 빠른회의 is running the card counts down, so the panel polls tighter. */
+export const QUICK_MEETING_POLL_MS = 6_000;
+export const QUICK_MEETING_CEILING_MS = 15_000;
 
 type ReadOptions = { full?: boolean; digest?: boolean };
 type ReadResult = { ok: boolean; grew: boolean };
@@ -20,6 +23,9 @@ export interface RoomChat {
   send: (text: string) => Promise<boolean>;
   refresh: () => void;
   loadDigest: () => void;
+  quickMeeting?: QuickMeeting | null;
+  /** Apply a quick-meeting state returned by a control action (start/conclude/cancel) at once. */
+  applyQuickMeeting?: (meeting: QuickMeeting | null) => void;
 }
 
 function appendMessages(current: OfficeChatMessage[], incoming: OfficeChatMessage[]): OfficeChatMessage[] {
@@ -143,6 +149,7 @@ interface ChatSession {
   sending: boolean;
   pendingMessages: Map<number, OfficeChatMessage>;
   messages: OfficeChatMessage[];
+  quickMeeting: QuickMeeting | null;
 }
 
 export function useRoomChat(code: string | undefined, options: {
@@ -162,6 +169,7 @@ export function useRoomChat(code: string | undefined, options: {
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [lastSeen, setLastSeen] = useState<number | null>(null);
+  const [quickMeeting, setQuickMeeting] = useState<QuickMeeting | null>(null);
   const current = useRef<ChatSession | null>(null);
   const cadence = useRef({ pollMs, ceilingMs });
 
@@ -180,18 +188,20 @@ export function useRoomChat(code: string | undefined, options: {
     setSending(false);
     setLoading(false);
     setLastSeen(null);
+    setQuickMeeting(null);
     if (!active || !code) return;
     let cursor: number | undefined;
     const visible = () => document.visibilityState === 'visible';
     const pendingMessages = new Map<number, OfficeChatMessage>();
     const cadenceOptions = cadence.current;
     const session: ChatSession = {
-      code, pendingMessages, messages: [], ended: false, sending: false,
+      code, pendingMessages, messages: [], ended: false, sending: false, quickMeeting: null,
       poller: createRoomChatPoller(async request => {
         const since = cursor;
         if (since === undefined) setLoading(true);
         try {
-          const payload = await roomChat(code, { ...(since === undefined ? {} : { since }), ...request });
+          const qmActive = session.quickMeeting?.status === 'active';
+          const payload = await roomChat(code, { ...(since === undefined ? {} : { since }), ...request, ...(qmActive ? { qm: true } : {}) });
           if (current.current !== session) return { ok: false, grew: false };
           if (payload.room) {
             session.ended = payload.room.status !== 'active';
@@ -202,6 +212,16 @@ export function useRoomChat(code: string | undefined, options: {
           session.messages = reconcileRoomMessages(session.messages, payload.messages, pendingMessages, payload.reset === true);
           setMessages(session.messages);
           if (payload.digest) setDigest(payload.digest);
+          if (payload.quickMeeting !== undefined) {
+            session.quickMeeting = payload.quickMeeting;
+            setQuickMeeting(payload.quickMeeting);
+            const activeNow = payload.quickMeeting?.status === 'active';
+            const live = cadence.current;
+            session.poller.configure(
+              activeNow ? Math.min(live.pollMs, QUICK_MEETING_POLL_MS) : live.pollMs,
+              activeNow ? Math.min(live.ceilingMs, QUICK_MEETING_CEILING_MS) : live.ceilingMs,
+            );
+          }
           setLastSeen(Date.now());
           setError(null);
           return { ok: true, grew };
@@ -237,6 +257,19 @@ export function useRoomChat(code: string | undefined, options: {
     const session = current.current;
     if (active && session?.code === code) session?.poller.request({ full: true, digest: true });
   }, [active, code]);
+  const applyQuickMeeting = useCallback((meeting: QuickMeeting | null) => {
+    const session = current.current;
+    if (!active || !session || session.code !== code) return;
+    session.quickMeeting = meeting;
+    setQuickMeeting(meeting);
+    const activeNow = meeting?.status === 'active';
+    const live = cadence.current;
+    session.poller.configure(
+      activeNow ? Math.min(live.pollMs, QUICK_MEETING_POLL_MS) : live.pollMs,
+      activeNow ? Math.min(live.ceilingMs, QUICK_MEETING_CEILING_MS) : live.ceilingMs,
+    );
+    session.poller.kick();
+  }, [active, code]);
 
   const send = useCallback(async (text: string) => {
     const trimmed = text.trim();
@@ -255,6 +288,10 @@ export function useRoomChat(code: string | undefined, options: {
         session.messages = appendMessages(session.messages, [result.message]);
         setMessages(session.messages);
       }
+      if (result.quickMeeting) {
+        session.quickMeeting = result.quickMeeting;
+        setQuickMeeting(result.quickMeeting);
+      }
       session.poller.kick();
       return true;
     } catch (cause) {
@@ -270,7 +307,7 @@ export function useRoomChat(code: string | undefined, options: {
   // Never expose the previous room under the newly selected room's heading.
   if (!active || viewCode !== code) {
     return { room: null, messages: [], digest: null, loading: false, error: null, sending: false,
-      sendError: null, lastSeen: null, send, refresh, loadDigest };
+      sendError: null, lastSeen: null, send, refresh, loadDigest, quickMeeting: null, applyQuickMeeting };
   }
-  return { room, messages, digest, loading, error, sending, sendError, lastSeen, send, refresh, loadDigest };
+  return { room, messages, digest, loading, error, sending, sendError, lastSeen, send, refresh, loadDigest, quickMeeting, applyQuickMeeting };
 }

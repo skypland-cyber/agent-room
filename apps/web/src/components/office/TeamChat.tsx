@@ -9,11 +9,14 @@
 // folded into decisions / results / open items and the board. The minutes are
 // requested only when that tab is opened — the dashboard pays per Redis command,
 // and no one reads the minutes of a room they are not looking at.
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { OfficeAgentView, OfficeChatMessage, OfficeRoomSummary, OfficeRoomDigest } from '@agent-room/shared';
+import { parseQuickMeetingCommand } from '@agent-room/shared';
 import type { RoomChat } from '../../hooks/useRoomChat.js';
 import { useI18n, type MessageKey } from '../../i18n/index.js';
 import { presenceLabel, taskStateLabel } from '../../i18n/labels.js';
+import { quickMeetingAction } from '../../lib/officeApi.js';
+import { QuickMeetingCard, QuickMeetingStartForm } from './QuickMeetingCard.js';
 
 type Tab = 'chat' | 'minutes';
 
@@ -42,21 +45,39 @@ function answering(agents: OfficeAgentView[], code?: string): OfficeAgentView[] 
     && (agent.presence.status === 'working' || agent.presence.status === 'reviewing'));
 }
 
-function Row({ message, lang }: { message: OfficeChatMessage; lang: 'ko' | 'en' }) {
+function Row({ message, lang, ownerName, onReply }: {
+  message: OfficeChatMessage;
+  lang: 'ko' | 'en';
+  ownerName?: string;
+  onReply?: (message: OfficeChatMessage) => void;
+}) {
   const { t } = useI18n();
   if (message.type === 'sys') {
+    const quick = message.event === 'quick_meeting';
     return (
       <li className="px-1">
-        <p className="rounded-lg bg-surface-sunken px-2 py-1.5 text-[10px] leading-relaxed text-ink-soft">
-          <span className="mr-1 font-semibold text-ink-muted">{t('chat.system')}</span>
+        <p className={`whitespace-pre-wrap break-words rounded-lg px-2 py-1.5 text-[10px] leading-relaxed ${
+          quick ? 'border border-violet-200 bg-violet-50 text-violet-950' : 'bg-surface-sunken text-ink-soft'
+        }`}>
+          <span className={`mr-1 font-semibold ${quick ? 'text-violet-700' : 'text-ink-muted'}`}>
+            {quick ? '⚡' : t('chat.system')}
+          </span>
           {message.text}
         </p>
       </li>
     );
   }
   const mine = message.client === 'web';
+  const isOwner = mine && (!ownerName || message.name === ownerName);
+  const badge = mine ? (isOwner ? t('chat.badge.owner') : t('chat.badge.guest')) : t('chat.badge.ai');
+  const badgeTone = isOwner ? 'bg-ink text-white' : mine ? 'bg-surface-sunken text-ink-muted' : 'bg-sky-100 text-sky-800';
+  // A reply is posted as "↪ @Name: quote\nbody" — show the quote as a small block above the answer.
+  const lines = message.text.split('\n');
+  const quoteLine = lines.length > 1 && lines[0]?.startsWith('↪ ') ? lines[0] : null;
+  const body = quoteLine ? lines.slice(1).join('\n') : message.text;
+  const conclusion = /^\s*\[결론\]/.test(body);
   return (
-    <li className="flex gap-2">
+    <li className="flex min-w-0 gap-2">
       <span
         aria-hidden="true"
         className="mt-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-full text-[9px] font-bold text-white"
@@ -67,11 +88,30 @@ function Row({ message, lang }: { message: OfficeChatMessage; lang: 'ko' | 'en' 
       <div className="min-w-0 flex-1">
         <p className="flex items-baseline gap-1.5">
           <span className="truncate text-[11px] font-semibold text-ink">{message.name}</span>
-          {message.role ? <span className="shrink-0 text-[9px] text-ink-faint">{message.role}</span> : null}
-          <span className="ml-auto shrink-0 text-[9px] tabular-nums text-ink-faint">{clock(message.time, lang)}</span>
+          <span className={`shrink-0 rounded px-1 py-px text-[8px] font-bold leading-none ${badgeTone}`}>{badge}</span>
+          {message.role ? <span className="hidden shrink-0 truncate text-[9px] text-ink-faint sm:inline">{message.role}</span> : null}
+          <button
+            type="button"
+            onClick={() => onReply?.(message)}
+            aria-label={`${t('chat.reply')} · ${message.name}`}
+            title={t('chat.reply')}
+            className="ml-auto shrink-0 rounded px-1 text-[10px] text-ink-faint transition hover:text-ink"
+          >
+            ↩
+          </button>
+          <span className="shrink-0 text-[9px] tabular-nums text-ink-faint">{clock(message.time, lang)}</span>
         </p>
-        <div className={`mt-0.5 rounded-xl px-2.5 py-1.5 text-[11px] leading-relaxed ${mine ? 'bg-accent-tint text-ink' : 'bg-surface-soft text-ink-muted'}`}>
-          <p className="whitespace-pre-wrap break-words">{message.text}</p>
+        <div className={`mt-0.5 rounded-xl px-2.5 py-1.5 text-[11px] leading-relaxed ${
+          conclusion
+            ? 'border border-violet-300 bg-violet-50 text-ink'
+            : mine ? 'bg-accent-tint text-ink' : 'bg-surface-soft text-ink-muted'
+        }`}>
+          {quoteLine ? (
+            <p className="mb-1 truncate rounded-md border-l-2 border-ink/20 bg-white/70 px-1.5 py-0.5 text-[9px] leading-snug text-ink-soft">
+              {quoteLine}
+            </p>
+          ) : null}
+          <p className="whitespace-pre-wrap break-words">{body}</p>
           {message.attachments?.length ? (
             <p className="mt-1 flex flex-wrap gap-1 text-[9px] text-ink-soft">
               {message.attachments.map(file => (
@@ -149,12 +189,36 @@ export function TeamChat({ chat, rooms, code, onCode, agents, onClose, onOpenRoo
   const [tab, setTab] = useState<Tab>('chat');
   const [minutesLoading, setMinutesLoading] = useState(false);
   const [draft, setDraft] = useState('');
+  const [replyTo, setReplyTo] = useState<OfficeChatMessage | null>(null);
+  const [showQuickForm, setShowQuickForm] = useState(false);
+  const [qmBusy, setQmBusy] = useState<'start' | 'conclude' | 'cancel' | null>(null);
+  const [qmError, setQmError] = useState<string | null>(null);
+  const [dismissedQm, setDismissedQm] = useState<string | null>(null);
+  const [now, setNow] = useState(() => Date.now());
   const stream = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
   const stuck = useRef(true);
   const currentCode = useRef(code);
   useEffect(() => { currentCode.current = code; return () => { currentCode.current = undefined; }; }, [code]);
+  useEffect(() => {
+    setReplyTo(null);
+    setShowQuickForm(false);
+    setQmBusy(null);
+    setQmError(null);
+    setDismissedQm(null);
+  }, [code]);
 
   const { room, messages, digest, loading, error, sending, sendError, send, loadDigest, refresh, lastSeen } = chat;
+  const quickMeeting = chat.quickMeeting ?? null;
+  const quickMeetingActive = quickMeeting?.status === 'active';
+
+  // The card counts down to the round / conclusion deadline; only a live meeting needs a clock.
+  useEffect(() => {
+    if (!quickMeetingActive) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [quickMeetingActive]);
 
   // The minutes are read when the tab is opened, and re-read whenever the tab is
   // opened again: the room kept talking while the reader was on the other tab.
@@ -182,17 +246,24 @@ export function TeamChat({ chat, rooms, code, onCode, agents, onClose, onOpenRoo
   const activeRooms = rooms.filter(row => row.status === 'active');
   const canCompose = room?.status === 'active' && room.code === code && !sending;
   const chatMembers = room?.participants.filter(person => person.client === 'cc' && !person.muted) ?? [];
+  const quickTrigger = useMemo(() => parseQuickMeetingCommand(draft), [draft]);
 
   const submit = async () => {
     const text = draft.trim();
     if (!text || !canCompose || !code) return;
     const sendingTo = code;
+    // A reply carries the quoted line above the answer so both the reader and
+    // the AI seats can see what is being answered. A 빠른회의 command is sent as typed.
+    const outgoing = (replyTo && !parseQuickMeetingCommand(text)
+      ? `↪ @${replyTo.name}: ${replyTo.text.replace(/\s+/g, ' ').trim().slice(0, 80)}\n${text}`
+      : text).slice(0, 4000);
     // Sending is the reader saying something: follow the conversation even if
     // they had scrolled up to read an older line.
-    const ok = await send(text);
+    const ok = await send(outgoing);
     if (ok && currentCode.current === sendingTo) {
       stuck.current = true;
       setDraft(value => value === draft ? '' : value);
+      setReplyTo(null);
       onSent?.();
       // Follow the line that was just posted, whatever the scroll was doing.
       window.requestAnimationFrame(() => {
@@ -200,6 +271,34 @@ export function TeamChat({ chat, rooms, code, onCode, agents, onClose, onOpenRoo
         if (element && currentCode.current === sendingTo) element.scrollTop = element.scrollHeight;
       });
     }
+  };
+
+  const runQuickMeeting = async (
+    command: 'start' | 'conclude' | 'cancel',
+    options: { topic?: string; rounds?: number } = {},
+  ) => {
+    if (!code) return;
+    setQmBusy(command);
+    setQmError(null);
+    try {
+      const meeting = await quickMeetingAction(code, command, options);
+      chat.applyQuickMeeting?.(meeting);
+      if (command === 'start') {
+        setShowQuickForm(false);
+        setDismissedQm(null);
+      }
+      chat.refresh();
+      onSent?.();
+    } catch (cause) {
+      setQmError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setQmBusy(null);
+    }
+  };
+
+  const startReply = (message: OfficeChatMessage) => {
+    setReplyTo(message);
+    window.requestAnimationFrame(() => inputRef.current?.focus());
   };
 
   return (
@@ -287,9 +386,9 @@ export function TeamChat({ chat, rooms, code, onCode, agents, onClose, onOpenRoo
         ) : messages.length === 0 ? (
           <p className="py-6 text-center text-[11px] leading-relaxed text-ink-soft">{room ? t('chat.empty') : t('chat.noRoom')}</p>
         ) : (
-          <ul className="grid gap-2">
+          <ul className="grid grid-cols-1 gap-2">
             {messages.map(message => (
-              <Row key={message.id} message={message} lang={lang} />
+              <Row key={message.id} message={message} lang={lang} ownerName={room?.createdBy} onReply={startReply} />
             ))}
           </ul>
         )}
@@ -309,6 +408,20 @@ export function TeamChat({ chat, rooms, code, onCode, agents, onClose, onOpenRoo
         </p>
       ) : null}
 
+      {quickMeeting && dismissedQm !== quickMeeting.id ? (
+        <QuickMeetingCard
+          meeting={quickMeeting}
+          room={room}
+          agents={agents}
+          now={now}
+          busy={qmBusy === 'conclude' || qmBusy === 'cancel' ? qmBusy : null}
+          error={qmError}
+          onConclude={() => void runQuickMeeting('conclude')}
+          onCancel={() => void runQuickMeeting('cancel')}
+          onDismiss={() => setDismissedQm(quickMeeting.id)}
+        />
+      ) : null}
+
       {lastSeen !== null ? (
         <p className="px-3 pb-1 text-[10px] text-ink-faint">{t('chat.lastSeen', { time: clock(lastSeen, lang) })}</p>
       ) : null}
@@ -318,6 +431,14 @@ export function TeamChat({ chat, rooms, code, onCode, agents, onClose, onOpenRoo
           <button type="button" className="font-semibold underline" onClick={onLoungeSettings}>{t('chat.configure')}</button>
         </p>
       ) : null}
+      {showQuickForm && !ended && !quickMeetingActive ? (
+        <QuickMeetingStartForm
+          busy={qmBusy === 'start'}
+          error={qmError}
+          onSubmit={(topic, rounds) => void runQuickMeeting('start', { topic, rounds })}
+          onClose={() => { setShowQuickForm(false); setQmError(null); }}
+        />
+      ) : (
       <form
         className="border-t border-border-faint p-2"
         onSubmit={event => { event.preventDefault(); void submit(); }}
@@ -327,20 +448,53 @@ export function TeamChat({ chat, rooms, code, onCode, agents, onClose, onOpenRoo
           <p className="px-1 py-1.5 text-center text-[10px] text-ink-soft">{t('chat.ended')}</p>
         ) : (
           <div className="grid min-w-0 gap-1.5">
-            {chatMembers.length > 0 ? (
-              <div className="flex flex-wrap gap-1" aria-label={t('chat.mentions')}>
-                {chatMembers.map(person => (
-                  <button key={person.name} type="button" disabled={!canCompose}
-                    className="max-w-full truncate rounded-full border border-border px-2 py-1 text-[10px] text-ink-muted disabled:opacity-40"
-                    onClick={() => setDraft(value => {
-                      const mention = `@${person.name} `;
-                      return (`${value.trimEnd()}${value.trim() ? ' ' : ''}${mention}`).slice(0, 4000);
-                    })}>@{person.name}</button>
-                ))}
+            {replyTo ? (
+              <div className="flex min-w-0 items-center gap-1 rounded-lg bg-surface-sunken px-2 py-1 text-[10px] text-ink-muted">
+                <span className="min-w-0 flex-1 truncate">
+                  {t('chat.replyTo', { name: replyTo.name })} · {replyTo.text.replace(/\s+/g, ' ').trim().slice(0, 40)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setReplyTo(null)}
+                  aria-label={t('chat.replyCancel')}
+                  className="shrink-0 px-1 text-ink-faint"
+                >
+                  ✕
+                </button>
               </div>
+            ) : null}
+            <div className="flex flex-wrap items-center gap-1">
+              {chatMembers.length > 0 ? (
+                <div className="flex min-w-0 flex-wrap gap-1" aria-label={t('chat.mentions')}>
+                  {chatMembers.map(person => (
+                    <button key={person.name} type="button" disabled={!canCompose}
+                      className="max-w-full truncate rounded-full border border-border px-2 py-1 text-[10px] text-ink-muted disabled:opacity-40"
+                      onClick={() => setDraft(value => {
+                        const mention = `@${person.name} `;
+                        return (`${value.trimEnd()}${value.trim() ? ' ' : ''}${mention}`).slice(0, 4000);
+                      })}>@{person.name}</button>
+                  ))}
+                </div>
+              ) : null}
+              <button
+                type="button"
+                disabled={!canCompose || quickMeetingActive}
+                onClick={() => { setShowQuickForm(true); setQmError(null); }}
+                title={quickMeetingActive ? t('qm.title') : t('qm.form.title')}
+                className="ml-auto shrink-0 rounded-full border border-violet-200 bg-violet-50 px-2 py-1 text-[10px] font-semibold text-violet-700 transition hover:bg-violet-100 disabled:opacity-40"
+              >
+                ⚡ {t('qm.open')}
+              </button>
+            </div>
+            {quickTrigger ? (
+              <p className="px-0.5 text-[10px] font-semibold text-violet-700">{t('qm.triggerHint', { topic: quickTrigger.topic })}</p>
+            ) : null}
+            {qmError && quickMeetingActive ? (
+              <p role="alert" className="rounded-lg bg-rose-50 px-2 py-1 text-[10px] text-rose-700">{qmError}</p>
             ) : null}
             <div className="flex min-w-0 items-end gap-1.5">
               <input
+                ref={inputRef}
                 value={draft}
                 onChange={event => setDraft(event.target.value)}
                 placeholder={t('chat.placeholder')}
@@ -360,6 +514,7 @@ export function TeamChat({ chat, rooms, code, onCode, agents, onClose, onOpenRoo
           </div>
         )}
       </form>
+      )}
     </section>
   );
 }

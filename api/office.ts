@@ -15,11 +15,14 @@
 // what to set — a missing password must never mean an open office.
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { generateCode, isValidCode } from '@agent-room/shared';
-import type { ClientKind, Message, OfficeChatMessage, OfficeRoomChat, Task, TaskBoard } from '@agent-room/shared';
+import type { ClientKind, Message, OfficeChatMessage, OfficeRoomChat, QuickMeeting, Room, Task, TaskBoard } from '@agent-room/shared';
 import {
   DailyCheckCorruptError,
   DailyCheckStaleError,
   OfficeInputError,
+  QUICK_MEETING_DEFAULT_ROUNDS,
+  QUICK_MEETING_MAX_ROUNDS,
+  QUICK_MEETING_MIN_ROUNDS,
   agencyFunnelDerived,
   archiveMatches,
   archiveSnippet,
@@ -34,7 +37,11 @@ import {
   normalizeOfficeSettings,
   normalizeProjectInput,
   normalizeTemplateInput,
+  officeNamesMatch,
+  parseQuickMeetingCommand,
+  participantIsOnline,
   planTemplateRun,
+  quickMeetingSeats,
   usageLevel,
 } from '@agent-room/shared';
 import type { OfficeAuditEntry } from '@agent-room/shared';
@@ -86,7 +93,7 @@ const WRITE_ACTIONS = new Set([
   'projects.guideline.add', 'projects.guideline.update', 'projects.guideline.delete', 'projects.link',
   'tasks.pause', 'tasks.resume', 'tasks.abort', 'tasks.approve', 'tasks.reject', 'tasks.retry', 'tasks.qa', 'tasks.requestApproval',
   'archives.capture', 'archives.delete',
-  'rooms.end', 'rooms.delete', 'rooms.handoff', 'rooms.say', 'rooms.setStanding',
+  'rooms.end', 'rooms.delete', 'rooms.handoff', 'rooms.say', 'rooms.setStanding', 'rooms.quickMeeting',
   'templates.save', 'templates.delete', 'templates.apply',
   'settings.save',
   'dailyCheck.save',
@@ -537,6 +544,7 @@ async function handleTasks(store: ReturnType<typeof officeStore>, action: string
 async function handleRooms(store: ReturnType<typeof officeStore>, action: string, body: Record<string, unknown>, res: VercelResponse): Promise<void> {
   if (action === 'rooms.chat') { await handleRoomChat(store, body, res); return; }
   if (action === 'rooms.say') { await handleRoomSay(store, body, res); return; }
+  if (action === 'rooms.quickMeeting') { await handleQuickMeeting(store, body, res); return; }
   if (action !== 'rooms.end' && action !== 'rooms.delete' && action !== 'rooms.handoff' && action !== 'rooms.setStanding') {
     throw new OfficeApiError(`Unknown rooms action ${action}.`, 400, 'bad_request');
   }
@@ -568,6 +576,9 @@ async function handleRooms(store: ReturnType<typeof officeStore>, action: string
     participants: room.participants.length, messages: messages.length,
   };
   if (action === 'rooms.end') {
+    // An open 빠른회의 cannot continue in a closed room: cancel it so the
+    // meeting state does not read as active to a later reader.
+    await office.cancelQuickMeetingNow(store, code, { by: 'system', now: Date.now() }).catch(() => undefined);
     const ended = room.status === 'active' ? await office.endRoom(store, code) : room;
     // Best-effort, exactly as the room UI treats it: ending must not fail
     // because the archive is unavailable.
@@ -638,15 +649,32 @@ function chatMessage(message: Message): OfficeChatMessage {
  */
 async function handleRoomChat(store: ReturnType<typeof officeStore>, body: Record<string, unknown>, res: VercelResponse): Promise<void> {
   const code = requireCode(body);
+  const wantQuickMeeting = bool(body.qm) || bool(body.full);
   const total = await office.getMessageTotalCount(store, code);
   const since = num(body.since);
   // The counter expires no later than its room and is removed together with
   // it on delete. Full reads still refresh room status and the roster.
   if (total !== null && since === total && !bool(body.digest) && !bool(body.full)) {
+    if (bool(body.qm)) {
+      // Only a panel that already holds a quick meeting asks for this; an
+      // ordinary quiet poll stays at two commands.
+      const quickMeeting = await office.sweepQuickMeeting(store, code).catch(() => null);
+      send(res, 200, { unchanged: true, messages: [], total, quickMeeting });
+      return;
+    }
     send(res, 200, { unchanged: true, messages: [], total });
     return;
   }
   const room = await office.getRoom(store, code);
+  // Evaluate the quick-meeting clock before reading the window, so a round
+  // notice or conclusion hand-off that just became due lands in this answer.
+  let quickMeeting = wantQuickMeeting
+    ? await office.sweepQuickMeeting(store, code).catch(() => null)
+    : undefined;
+  if (room.status !== 'active' && quickMeeting?.status === 'active') {
+    quickMeeting = await office.cancelQuickMeetingNow(store, code, { by: 'system', now: Date.now() })
+      .catch(() => quickMeeting ?? null);
+  }
 
   const window = total === null ? null : since === total ? { total, reset: false, messages: [] } : await office.readRoomChatWindow(
     store, code, since, ROOM_CHAT_TAIL, ROOM_CHAT_MAX_CATCHUP,
@@ -656,6 +684,7 @@ async function handleRoomChat(store: ReturnType<typeof officeStore>, body: Recor
   const messages = window?.messages ?? (await office.listMessages(store, code, 0)).slice(-ROOM_CHAT_TAIL);
   const reset = window?.reset ?? since !== undefined;
   const cursor = window?.total ?? messages.length;
+  const now = Date.now();
 
   const payload: OfficeRoomChat = {
     room: {
@@ -672,11 +701,14 @@ async function handleRoomChat(store: ReturnType<typeof officeStore>, body: Recor
         client: person.client,
         isHost: person.name === room.createdBy,
         muted: person.canSpeak === false,
+        online: participantIsOnline(person, now),
+        lastSeenAt: person.lastSeenAt,
       })),
     },
     messages: messages.map(chatMessage),
     total: cursor,
     ...(reset ? { reset: true } : {}),
+    ...(wantQuickMeeting ? { quickMeeting: quickMeeting ?? null } : {}),
   };
 
   if (bool(body.digest)) {
@@ -713,6 +745,11 @@ async function handleRoomSay(store: ReturnType<typeof officeStore>, body: Record
   if (room.status !== 'active') {
     throw new OfficeApiError('This room is closed, so nothing can be posted to it.', 409, 'room_ended');
   }
+  // "빠른회의, 주제" typed in the chat box starts the quick meeting. Checked
+  // before the line is posted so a refused start leaves no half-started thread.
+  const quickCommand = parseQuickMeetingCommand(text);
+  const quickParticipants = quickCommand ? quickMeetingParticipants(room) : [];
+  if (quickCommand) await assertQuickMeetingCanStart(store, code, quickParticipants);
 
   // The boss speaks as the room's host and nobody else: a guest's web seat is
   // not the owner's, and posting under it would put words in that person's mouth.
@@ -740,11 +777,118 @@ async function handleRoomSay(store: ReturnType<typeof officeStore>, body: Record
     await office.appendSystemMessage(store, code, message);
   }
 
+  let quickMeeting: QuickMeeting | undefined;
+  if (quickCommand) {
+    try {
+      quickMeeting = await office.startQuickMeeting(store, code, {
+        topic: quickCommand.topic,
+        startedBy: room.createdBy,
+        participants: quickParticipants,
+        ...(quickCommand.rounds !== undefined ? { rounds: quickCommand.rounds } : {}),
+        now: Date.now(),
+      });
+      await audit(store, OWNER, 'room.quick_meeting_start', { roomCode: code, detail: quickCommand.topic.slice(0, 120) });
+    } catch (error) {
+      if (error instanceof office.QuickMeetingExistsError) throw quickMeetingActiveError();
+      throw error;
+    }
+  }
+
   // Typing into a room whose work is done moves its auto-close deadline out,
   // exactly as it does in the room screen; the office is the other way in.
   await syncRoomAutoClose(store, code).catch(() => undefined);
   await audit(store, OWNER, 'room.say', { roomCode: code, detail: text.slice(0, 120) });
-  send(res, 200, { message: chatMessage(message), total: (await office.getMessageTotalCount(store, code).catch(() => null)) ?? undefined });
+  send(res, 200, {
+    message: chatMessage(message),
+    total: (await office.getMessageTotalCount(store, code).catch(() => null)) ?? undefined,
+    ...(quickMeeting ? { quickMeeting } : {}),
+  });
+}
+
+/** The AI seats a quick meeting can ask: cc participants that are not muted. */
+function quickMeetingParticipants(room: Room): string[] {
+  return quickMeetingSeats(room.participants);
+}
+
+function quickMeetingActiveError(): OfficeApiError {
+  return new OfficeApiError(
+    '이미 진행 중인 빠른회의가 있습니다. [지금 바로 결론 내기] 또는 [취소] 후에 새로 시작해 주세요.',
+    409, 'quick_meeting_active',
+  );
+}
+
+async function assertQuickMeetingCanStart(store: ReturnType<typeof officeStore>, code: string, participants: string[]): Promise<void> {
+  if (participants.length === 0) {
+    throw new OfficeApiError(
+      '빠른회의에 참여할 AI가 이 방에 없습니다. AI 좌석이 들어와 있는지 확인해 주세요.',
+      409, 'quick_meeting_no_participants',
+    );
+  }
+  const existing = await office.getQuickMeeting(store, code).catch(() => null);
+  if (existing && existing.status === 'active') throw quickMeetingActiveError();
+}
+
+/**
+ * 빠른회의 controls from the office screen: `start` (the modal button),
+ * `conclude` (지금 바로 결론 내기) and `cancel` (취소).
+ */
+async function handleQuickMeeting(store: ReturnType<typeof officeStore>, body: Record<string, unknown>, res: VercelResponse): Promise<void> {
+  const code = requireCode(body);
+  const command = str(body.command, 20);
+  const room = await office.getRoom(store, code).catch(() => undefined);
+  if (!room) throw new OfficeApiError(`No room ${code} (rooms expire 30 days after creation).`, 404, 'room_not_found');
+  if (room.status !== 'active') throw new OfficeApiError('This room is closed.', 409, 'room_ended');
+  const now = Date.now();
+  if (command === 'start') {
+    const topic = str(body.topic, 200);
+    if (!topic) throw new OfficeInputError('빠른회의 주제를 입력해 주세요.', 'topic');
+    const roundsRaw = num(body.rounds);
+    const rounds = roundsRaw === undefined ? QUICK_MEETING_DEFAULT_ROUNDS : roundsRaw;
+    if (!Number.isInteger(rounds) || rounds < QUICK_MEETING_MIN_ROUNDS || rounds > QUICK_MEETING_MAX_ROUNDS) {
+      throw new OfficeInputError(`라운드는 ${QUICK_MEETING_MIN_ROUNDS}~${QUICK_MEETING_MAX_ROUNDS} 사이여야 합니다.`, 'rounds');
+    }
+    const participants = quickMeetingParticipants(room);
+    await assertQuickMeetingCanStart(store, code, participants);
+    const conclusionAgent = str(body.conclusionAgent, 80) || undefined;
+    try {
+      const quickMeeting = await office.startQuickMeeting(store, code, {
+        topic, startedBy: room.createdBy, participants, rounds, now,
+        ...(conclusionAgent ? { conclusionAgent } : {}),
+      });
+      await audit(store, OWNER, 'room.quick_meeting_start', { roomCode: code, detail: topic.slice(0, 120) });
+      send(res, 200, { quickMeeting });
+    } catch (error) {
+      if (error instanceof office.QuickMeetingExistsError) throw quickMeetingActiveError();
+      throw error;
+    }
+    return;
+  }
+  if (command === 'conclude') {
+    const before = await office.getQuickMeeting(store, code).catch(() => null);
+    if (!before || before.status !== 'active') {
+      throw new OfficeApiError('진행 중인 빠른회의가 없습니다.', 409, 'quick_meeting_none');
+    }
+    // An AI whose listen lease lapsed is offline for this purpose, so the pen
+    // goes to someone who can actually answer now.
+    const online = room.participants
+      .filter(person => person.client === 'cc' && person.canSpeak !== false && participantIsOnline(person, now))
+      .map(person => person.name);
+    const quickMeeting = await office.forceConcludeQuickMeeting(store, code, { by: 'owner', online, now });
+    await audit(store, OWNER, 'room.quick_meeting_conclude', { roomCode: code, detail: before.topic.slice(0, 120) });
+    send(res, 200, { quickMeeting });
+    return;
+  }
+  if (command === 'cancel') {
+    const before = await office.getQuickMeeting(store, code).catch(() => null);
+    if (!before || before.status !== 'active') {
+      throw new OfficeApiError('진행 중인 빠른회의가 없습니다.', 409, 'quick_meeting_none');
+    }
+    const quickMeeting = await office.cancelQuickMeetingNow(store, code, { by: 'owner', now });
+    await audit(store, OWNER, 'room.quick_meeting_cancel', { roomCode: code, detail: before.topic.slice(0, 120) });
+    send(res, 200, { quickMeeting });
+    return;
+  }
+  throw new OfficeApiError(`Unknown quickMeeting command ${command}.`, 400, 'bad_request');
 }
 
 async function handleArchives(store: ReturnType<typeof officeStore>, action: string, body: Record<string, unknown>, res: VercelResponse): Promise<void> {
@@ -1383,7 +1527,8 @@ async function routeOffice(
     return;
   }
   if (action === 'rooms.end' || action === 'rooms.delete' || action === 'rooms.handoff'
-      || action === 'rooms.chat' || action === 'rooms.say' || action === 'rooms.setStanding') {
+      || action === 'rooms.chat' || action === 'rooms.say' || action === 'rooms.setStanding'
+      || action === 'rooms.quickMeeting') {
     await handleRooms(store, action, body, res);
     return;
   }

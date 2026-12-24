@@ -19,6 +19,7 @@ import type {
   OfficeRoomChat,
   OfficeSettings,
   OfficeTemplate,
+  QuickMeeting,
   ShortsJob,
   ShortsSummary,
   ShortsTeam,
@@ -163,12 +164,16 @@ export const endRoom = (code: string) =>
  * sends it gets only what arrived since. `digest` asks for the live minutes in
  * the same answer, so the 회의록 tab is one request rather than three.
  */
-export const roomChat = (code: string, options: { since?: number; digest?: boolean; full?: boolean } = {}) =>
+export const roomChat = (code: string, options: { since?: number; digest?: boolean; full?: boolean; qm?: boolean } = {}) =>
   request<OfficeRoomChat>('rooms.chat', { code, ...options });
 
-/** "팀에게 말하기": post a line into the room as its host. */
+/** "팀에게 말하기": post a line into the room as its host. A "빠른회의, 주제" line also starts the meeting. */
 export const sayToRoom = (code: string, text: string) =>
-  request<{ message: OfficeChatMessage; total?: number }>('rooms.say', { code, text });
+  request<{ message: OfficeChatMessage; total?: number; quickMeeting?: QuickMeeting }>('rooms.say', { code, text });
+
+/** 빠른회의 controls: start (modal), conclude (지금 바로 결론 내기), cancel (취소). */
+export const quickMeetingAction = (code: string, command: 'start' | 'conclude' | 'cancel', options: { topic?: string; rounds?: number; conclusionAgent?: string } = {}) =>
+  request<{ quickMeeting: QuickMeeting }>('rooms.quickMeeting', { code, command, ...options }).then(payload => payload.quickMeeting);
 /** Remove a junk room and its data outright — no archive is kept. */
 export const deleteRoom = (code: string) =>
   request<{ deleted: boolean; code: string }>('rooms.delete', { code });

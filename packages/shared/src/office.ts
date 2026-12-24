@@ -13,6 +13,7 @@
 
 import type { ClientKind, Message, MessageKind, Room, Task as RoomTask, TaskState } from './types.js';
 import { linkStateFor, type OfficeLinkState } from './linkRecovery.js';
+import type { QuickMeeting } from './quickMeeting.js';
 
 /**
  * Ids are generated without crypto so the same helper runs in the browser:
@@ -839,7 +840,7 @@ export interface OfficeChatRoom {
   createdAt: number;
   endedAt?: number;
   replyMode: string;
-  participants: Array<{ name: string; role: string; client: ClientKind; isHost: boolean; muted: boolean }>;
+  participants: Array<{ name: string; role: string; client: ClientKind; isHost: boolean; muted: boolean; online?: boolean; lastSeenAt?: number }>;
 }
 
 /**
@@ -858,6 +859,11 @@ export interface OfficeRoomChat {
   reset?: boolean;
   /** Only on the 회의록 read: the live minutes of the same transcript. */
   digest?: OfficeRoomDigest;
+  /**
+   * 빠른회의 round state. Present (null when none) on reads that asked for it
+   * (`qm: true`, `full: true`) so an ordinary quiet poll stays at two commands.
+   */
+  quickMeeting?: QuickMeeting | null;
 }
 
 /** Case-insensitive keyword match over the title, minutes, summary and messages. */
