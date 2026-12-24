@@ -817,7 +817,7 @@ export async function deleteRoomData(
 ): Promise<void> {
   await client.pipeline([
     ['DEL', roomKey(code), `room-msgs:${code}`, `room-msg-count:${code}`, `task-board:${code}`,
-      `turn-state:${code}`, `room-report:${code}`, `room-webhooks:${code}`],
+      `turn-state:${code}`, `quick-meeting:${code}`, `room-report:${code}`, `room-webhooks:${code}`],
   ]);
 }
 

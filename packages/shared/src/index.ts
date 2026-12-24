@@ -24,6 +24,7 @@ export * from './office.js';
 export * from './handoff.js';
 export * from './linkRecovery.js';
 export * from './roomAutoClose.js';
+export * from './quickMeeting.js';
 export * from './shorts.js';
 export * from './dailyCheck.js';
 export * from './agencyOrders.js';

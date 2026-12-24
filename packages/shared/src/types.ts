@@ -146,7 +146,8 @@ export type SystemEventType =
   | 'task_update'        // evidence-gated task board changed state
   | 'project_prompt_updated' // host set/cleared the room's project prompt
   | 'file_update'        // a vault file was added, revised or linked to work
-  | 'handoff';           // a room's open work was carried into a successor room
+  | 'handoff'            // a room's open work was carried into a successor room
+  | 'quick_meeting';     // 빠른회의: start / round / conclusion / done / cancelled notice
 
 // Default per-role timeout values (in ms). Used when a room hasn't been
 // configured with custom overrides. Agent turns can involve real code edits,
@@ -292,6 +293,12 @@ export interface Room {
   standing?: true;
   // Epoch ms when the room was closed by that rule rather than by a person.
   autoClosedAt?: number;
+  /**
+   * Id of the active 빠른회의 round state (`quick-meeting:{code}`), when one is
+   * running. A pointer only — the state itself lives in its own key — so a
+   * listen loop can skip that read in a room that never had a quick meeting.
+   */
+  quickMeetingId?: string;
 }
 
 export type MessageKind = 'msg' | 'sys';
